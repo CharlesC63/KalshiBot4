@@ -95,7 +95,7 @@ def test_handler_refits_all_pairs_and_persists_everywhere(
     redis_client: RedisClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Two stations × two targets = 4 pairs, all with enough samples.
+    # Two stations x two targets = 4 pairs, all with enough samples.
     for station in ["KNYC", "KMIA"]:
         for target in ["max", "min"]:
             _seed_window(s3_client, station, target, days=15)
