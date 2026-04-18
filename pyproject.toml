@@ -81,6 +81,16 @@ line-length = 100
 select = ["E", "F", "W", "I", "B", "UP", "RUF"]
 ignore = ["E501"]
 
+[tool.ruff.lint.per-file-ignores]
+# New v2 calibration + backtest files use Greek letters (σ, μ, β) and
+# en dashes in docstrings/comments for mathematical notation — suppress
+# RUF001/002/003 (ambiguous Unicode) only for these new directories.
+"src/kalshibot4/shared/calibration/v2/**" = ["RUF001", "RUF002", "RUF003"]
+"scripts/backtest/**" = ["RUF001", "RUF002", "RUF003"]
+"tests/backtest/**" = ["RUF001", "RUF002", "RUF003"]
+"tests/shared/calibration/v2/**" = ["RUF001", "RUF002", "RUF003"]
+"tests/integration/test_v2_end_to_end.py" = ["RUF001", "RUF002", "RUF003"]
+
 [tool.mypy]
 python_version = "3.11"
 warn_return_any = true

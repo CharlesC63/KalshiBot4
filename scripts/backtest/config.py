@@ -1,0 +1,61 @@
+"""Backtest configuration dataclass.
+
+All fields have sensible defaults matching the KB4 station list and
+standard evaluation window (2022–2024).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+@dataclass
+class BacktestConfig:
+    """Configuration for a single backtest run.
+
+    Attributes:
+        stations: ICAO station identifiers to include.
+        start_date: ISO date string for the start of the evaluation window.
+        end_date: ISO date string for the end of the evaluation window.
+        fold_strategy: One of "walk_forward", "leave_one_year_out",
+            "rolling_expanding", "k_fold_by_regime".
+        output_dir: Directory to write results parquet files.
+        strike_list: Kalshi temperature strike values in °F.
+        train_window_days: Number of days in the rolling training window
+            (for walk_forward strategy).
+        n_folds_regime: Number of folds for k_fold_by_regime strategy.
+        stage: Calibration stage to evaluate (1–5).
+        offline: If True, skip all network calls and use fixture data.
+        fixture_path: Path to offline fixture parquet (used when offline=True).
+    """
+
+    stations: list[str] = field(default_factory=lambda: [
+        "KNYC", "KMDW", "KMIA", "KLAX", "KDEN",
+        "KATL", "KBOS", "KORD", "KDFW", "KIAH",
+        "KLAS", "KPHX", "KSEA", "KSFO", "KDCA",
+    ])
+    start_date: str = "2022-01-01"
+    end_date: str = "2024-12-31"
+    fold_strategy: str = "walk_forward"
+    output_dir: Path = Path("data/backtest/results")
+    strike_list: list[int] = field(default_factory=lambda: [32, 70, 75, 80, 85, 90, 95])
+    train_window_days: int = 30
+    n_folds_regime: int = 5
+    stage: int = 1
+    offline: bool = False
+    fixture_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        self.output_dir = Path(self.output_dir)
+        if self.fixture_path is not None:
+            self.fixture_path = Path(self.fixture_path)
+        if self.fold_strategy not in {
+            "walk_forward",
+            "leave_one_year_out",
+            "rolling_expanding",
+            "k_fold_by_regime",
+        }:
+            raise ValueError(f"Unknown fold_strategy: {self.fold_strategy!r}")
+        if self.stage not in {1, 2, 3, 4, 5}:
+            raise ValueError(f"stage must be 1-5, got {self.stage}")

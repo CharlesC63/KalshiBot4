@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Callable, Dict, List, Literal, Optional
 
 from scipy.stats import norm  # type: ignore[import-not-found]
 
@@ -221,6 +221,137 @@ class RiskStateSnapshot:
     city_date_brackets: dict[str, int] = field(default_factory=dict)
     open_positions: list[dict[str, Any]] = field(default_factory=list)
     schema_version: str = SCHEMA_VERSION
+
+
+# ---------- V2 schema — append-only, do NOT edit existing classes above ----------
+
+# Schema version constant for v2 (do NOT change SCHEMA_VERSION above).
+SCHEMA_VERSION_V2: str = "2"
+
+
+@dataclass
+class EMOSParamsV2:
+    """Extended EMOS parameters for v2 calibration (Stages 1–5).
+
+    Carries named coefficients, feature spec, optional regime label,
+    and distribution family.  A ``to_v1()`` method degrades to classical
+    ``EMOSParams`` for backward compatibility when the model is Gaussian
+    with only the four classical coefficients.
+
+    V1 equivalence:
+        a  ↔ coefficients["intercept"]
+        b  ↔ coefficients["mu_slope"]
+        c  ↔ coefficients["var_intercept"]
+        d  ↔ coefficients["var_slope"]
+
+    When constructed without the new fields the downstream predict() path
+    through v2 behaves identically to v1 (Gaussian, no seasonal correction,
+    no regime split).
+    """
+
+    schema_version: str = SCHEMA_VERSION_V2
+    # Named coefficient dictionary; keys depend on feature_spec.
+    coefficients: Dict[str, float] = field(default_factory=lambda: {
+        "intercept": 0.0,
+        "mu_slope": 1.0,
+        "sin_doy": 0.0,
+        "cos_doy": 0.0,
+        "sin_doy2": 0.0,
+        "cos_doy2": 0.0,
+        "var_intercept": 1.0,
+        "var_slope": 1.0,
+        "var_sin_doy": 0.0,
+        "var_cos_doy": 0.0,
+    })
+    # Ordered list of feature names used to build the covariate matrix.
+    feature_spec: List[str] = field(default_factory=lambda: ["mu_slope", "sigma_sq_ens"])
+    # Optional regime label (e.g. "downslope", "marine_layer").
+    regime: Optional[str] = None
+    # Distribution family: "gaussian" | "skewed_logistic" | "student_t"
+    distribution_family: str = "gaussian"
+
+    # V1-equivalent metadata fields.
+    station: str = ""
+    target: str = ""
+    fitted_date: str = ""
+    training_n: int = 0
+    crps_score: float = float("inf")
+
+    # ------------------------------------------------------------------ #
+    # Convenience accessors for the classical four parameters              #
+    # ------------------------------------------------------------------ #
+
+    @property
+    def a(self) -> float:  # noqa: E704
+        """Bias intercept (v1 compat)."""
+        return self.coefficients.get("intercept", 0.0)
+
+    @property
+    def b(self) -> float:
+        """Mean slope (v1 compat)."""
+        return self.coefficients.get("mu_slope", 1.0)
+
+    @property
+    def c(self) -> float:
+        """Variance intercept (v1 compat)."""
+        return self.coefficients.get("var_intercept", 1.0)
+
+    @property
+    def d(self) -> float:
+        """Variance slope (v1 compat)."""
+        return self.coefficients.get("var_slope", 1.0)
+
+    # ------------------------------------------------------------------ #
+    # Conversion helpers                                                   #
+    # ------------------------------------------------------------------ #
+
+    def to_v1(self) -> EMOSParams:
+        """Degrade to classical EMOSParams (Gaussian, 4-param).
+
+        Useful for backward-compat testing and for stages that only improve
+        mean/variance without changing the distribution family.
+        """
+        return EMOSParams(
+            a=self.a,
+            b=self.b,
+            c=self.c,
+            d=self.d,
+            fitted_date=self.fitted_date,
+            station=self.station,
+            target=self.target,
+            training_n=self.training_n,
+            crps_score=self.crps_score,
+        )
+
+    @classmethod
+    def from_v1(cls, params: EMOSParams) -> EMOSParamsV2:
+        """Upgrade a v1 EMOSParams to EMOSParamsV2 with zero seasonal corrections.
+
+        The resulting v2 object predicts identically to v1 when fed through
+        the v2 predict path (seasonal coefficients default to zero).
+        """
+        return cls(
+            coefficients={
+                "intercept": params.a,
+                "mu_slope": params.b,
+                "sin_doy": 0.0,
+                "cos_doy": 0.0,
+                "sin_doy2": 0.0,
+                "cos_doy2": 0.0,
+                "var_intercept": params.c,
+                "var_slope": params.d,
+                "var_sin_doy": 0.0,
+                "var_cos_doy": 0.0,
+            },
+            feature_spec=["mu_slope", "sigma_sq_ens"],
+            regime=None,
+            distribution_family="gaussian",
+            station=params.station,
+            target=params.target,
+            fitted_date=params.fitted_date,
+            training_n=params.training_n,
+            crps_score=params.crps_score,
+        )
 
 
 # ---------- Serialization helpers ----------

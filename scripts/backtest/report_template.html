@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>KB4 Backtest Report</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+         margin: 0; padding: 20px; background: #f8f9fa; color: #212529; }
+  h1 { color: #1a1a2e; margin-bottom: 4px; }
+  h2 { color: #16213e; border-bottom: 2px solid #e9ecef; padding-bottom: 8px; }
+  h3 { color: #0f3460; }
+  .card { background: white; border-radius: 8px; padding: 20px;
+          margin-bottom: 20px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+  table { border-collapse: collapse; width: 100%; font-size: 0.9em; }
+  th, td { border: 1px solid #dee2e6; padding: 8px 12px; text-align: left; }
+  th { background: #e9ecef; font-weight: 600; }
+  tr:nth-child(even) { background: #f8f9fa; }
+  .crps-good { color: #28a745; font-weight: bold; }
+  .crps-ok   { color: #ffc107; font-weight: bold; }
+  .crps-bad  { color: #dc3545; font-weight: bold; }
+  .chart-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+                gap: 16px; }
+  .chart-box { background: white; border-radius: 8px; padding: 12px;
+               box-shadow: 0 1px 4px rgba(0,0,0,0.06); text-align: center; }
+  .chart-box h4 { margin: 0 0 8px; font-size: 0.85em; color: #495057; }
+  img { max-width: 100%; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 4px;
+           font-size: 0.8em; font-weight: 600; }
+  .badge-blue { background: #cfe2ff; color: #084298; }
+  footer { margin-top: 40px; font-size: 0.8em; color: #6c757d; text-align: center; }
+</style>
+</head>
+<body>
+
+<div class="card">
+  <h1>KB4 Backtest Report</h1>
+  <p>Calibration stage evaluation — verification metrics on held-out data.</p>
+</div>
+
+<!-- ------------------------------------------------------------------ -->
+<!-- Overall summary                                                       -->
+<!-- ------------------------------------------------------------------ -->
+<div class="card">
+  <h2>Overall Summary</h2>
+  {% if metrics.overall %}
+  <table>
+    <thead>
+      <tr><th>Metric</th><th>Value</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Mean CRPS</td>
+          <td class="crps-good">{{ "%.4f" | format(metrics.overall.crps) }}</td></tr>
+      <tr><td>Bias (°F)</td>
+          <td>{{ "%.3f" | format(metrics.overall.bias) }}</td></tr>
+      <tr><td>MAE (°F)</td>
+          <td>{{ "%.3f" | format(metrics.overall.mae) }}</td></tr>
+      <tr><td>Sharpness (mean σ)</td>
+          <td>{{ "%.3f" | format(metrics.overall.sharpness) }}</td></tr>
+      <tr><td>PIT χ² statistic</td>
+          <td>{{ "%.3f" | format(metrics.overall.pit_chi2_stat) }}</td></tr>
+      <tr><td>PIT χ² p-value</td>
+          <td>{{ "%.4f" | format(metrics.overall.pit_chi2_pvalue) }}</td></tr>
+      <tr><td>N samples</td>
+          <td>{{ metrics.overall.n }}</td></tr>
+      {% if metrics.overall.crpss is defined %}
+      <tr><td>CRPSS vs baseline</td>
+          <td class="crps-good">{{ "%.4f" | format(metrics.overall.crpss) }}</td></tr>
+      {% endif %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>No overall metrics available.</p>
+  {% endif %}
+</div>
+
+<!-- ------------------------------------------------------------------ -->
+<!-- CRPSS table (per station/target)                                     -->
+<!-- ------------------------------------------------------------------ -->
+<div class="card">
+  <h2>CRPS by Station and Target</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Station/Target</th>
+        <th>CRPS</th>
+        <th>Bias (°F)</th>
+        <th>MAE</th>
+        <th>Sharpness</th>
+        <th>PIT χ² p</th>
+        <th>N</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for key, m in metrics.by_station_target.items() | sort %}
+      <tr>
+        <td><strong>{{ key }}</strong></td>
+        <td>{{ "%.4f" | format(m.crps) if m.crps is defined else "—" }}</td>
+        <td>{{ "%.3f" | format(m.bias) if m.bias is defined else "—" }}</td>
+        <td>{{ "%.3f" | format(m.mae) if m.mae is defined else "—" }}</td>
+        <td>{{ "%.3f" | format(m.sharpness) if m.sharpness is defined else "—" }}</td>
+        <td>{{ "%.4f" | format(m.pit_chi2_pvalue) if m.pit_chi2_pvalue is defined else "—" }}</td>
+        <td>{{ m.n if m.n is defined else "—" }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7">No station-level metrics available.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<!-- ------------------------------------------------------------------ -->
+<!-- Brier scores                                                          -->
+<!-- ------------------------------------------------------------------ -->
+<div class="card">
+  <h2>Brier Scores at Temperature Strikes</h2>
+  {% if metrics.overall and metrics.overall.brier_scores is defined %}
+  <table>
+    <thead>
+      <tr>
+        {% for thresh in metrics.overall.brier_scores.keys() %}
+        <th>{{ thresh }}</th>
+        {% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        {% for bs in metrics.overall.brier_scores.values() %}
+        <td>{{ "%.5f" | format(bs) }}</td>
+        {% endfor %}
+      </tr>
+    </tbody>
+  </table>
+  {% else %}
+  <p>No Brier score data available.</p>
+  {% endif %}
+</div>
+
+<!-- ------------------------------------------------------------------ -->
+<!-- PIT histograms                                                        -->
+<!-- ------------------------------------------------------------------ -->
+<div class="card">
+  <h2>PIT Histograms</h2>
+  <p>A uniform histogram indicates a well-calibrated forecast distribution.</p>
+  <div class="chart-grid">
+    {% for key, b64 in pit_charts.items() %}
+    {% if b64 %}
+    <div class="chart-box">
+      <h4>{{ key }}</h4>
+      <img src="data:image/png;base64,{{ b64 }}" alt="PIT histogram {{ key }}"/>
+    </div>
+    {% endif %}
+    {% else %}
+    <p>No PIT charts available (matplotlib may not be installed).</p>
+    {% endfor %}
+  </div>
+</div>
+
+<!-- ------------------------------------------------------------------ -->
+<!-- Reliability diagrams                                                  -->
+<!-- ------------------------------------------------------------------ -->
+<div class="card">
+  <h2>Reliability Diagrams (>80°F)</h2>
+  <p>Points on the diagonal indicate perfect reliability.</p>
+  <div class="chart-grid">
+    {% for key, b64 in rel_charts.items() %}
+    {% if b64 %}
+    <div class="chart-box">
+      <h4>{{ key }}</h4>
+      <img src="data:image/png;base64,{{ b64 }}" alt="Reliability {{ key }}"/>
+    </div>
+    {% endif %}
+    {% else %}
+    <p>No reliability charts available.</p>
+    {% endfor %}
+  </div>
+</div>
+
+<footer>
+  Generated by KB4 backtest framework.
+  Data sources:
+  <a href="https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py">IEM ASOS</a> |
+  <a href="https://historical-forecast-api.open-meteo.com/v1/forecast">Open-Meteo Historical Forecast API</a>
+</footer>
+
+</body>
+</html>
