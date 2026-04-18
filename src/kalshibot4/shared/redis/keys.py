@@ -1,0 +1,77 @@
+"""Redis key builders and TTLs for KB4.
+
+Keys that cross agent boundaries are enumerated here so producers and
+consumers agree on names. TTL constants mirror `shared.config.settings`
+but are duplicated here as a named map — tests import from here, and
+`settings.REDIS_TTL_*` is the runtime-overridable source of truth.
+
+Key layout (from the 5-agent plan):
+
+| Family                       | Key template                          | Producer      | Consumer            | TTL          |
+|------------------------------|---------------------------------------|---------------|---------------------|--------------|
+| Calibrated forecast          | ensemble:{station}:{target}           | Agent 1       | Agent 2, Agent 4    | 10 min       |
+| METAR history                | metar:{station}                       | Agent 1       | Agent 2, Agent 4    | 10 min       |
+| EMOS params                  | emos_params:{station}:{target}        | Agent 3       | Agent 1, Agent 4    | 6.5 h        |
+| Alpha weights                | alpha_weights:{signal_id}             | Agent 4, 5    | Agent 2             | 1 day        |
+| Trades log (ring buffer)     | trades_log                            | Agent 2       | Agent 5, Agent 1    | ring cap 100 |
+| Bankroll / PnL / pause       | bankroll_cents, daily_pnl_cents, ...  | Agent 2       | Agent 2/4/5         | none/daily   |
+| City brackets / deploy       | city_date_brackets:{city}:{date}, ... | Agent 2       | Agent 2             | 1 day        |
+| Cooldowns                    | order_cooldown:{ticker}, ...          | Agent 2       | Agent 2             | 30-120 s     |
+| Active tickers               | active_tickers                        | Agent 1       | Agent 2             | none         |
+"""
+
+from __future__ import annotations
+
+TRADES_LOG_CAP = 100
+
+ENSEMBLE_PREFIX = "ensemble:"
+METAR_PREFIX = "metar:"
+EMOS_PARAMS_PREFIX = "emos_params:"
+ALPHA_WEIGHTS_PREFIX = "alpha_weights:"
+CITY_BRACKETS_PREFIX = "city_date_brackets:"
+CITY_DEPLOYED_PREFIX = "city_deployed_cents:"
+ORDER_COOLDOWN_PREFIX = "order_cooldown:"
+EXIT_COOLDOWN_PREFIX = "exit_cooldown:"
+
+TRADES_LOG_KEY = "trades_log"
+BANKROLL_KEY = "bankroll_cents"
+PEAK_BALANCE_KEY = "peak_balance_cents"
+DAILY_PNL_KEY = "daily_pnl_cents"
+WEEKLY_PNL_KEY = "weekly_pnl_cents"
+CONSECUTIVE_LOSSES_KEY = "consecutive_losses"
+DAILY_DEPLOYED_KEY = "daily_deployed_cents"
+PAUSED_UNTIL_KEY = "paused_until"
+PENDING_ORDERS_KEY = "pending_orders"
+ACTIVE_TICKERS_KEY = "active_tickers"
+
+
+def ensemble(station: str, target: str) -> str:
+    return f"{ENSEMBLE_PREFIX}{station}:{target}"
+
+
+def metar(station: str) -> str:
+    return f"{METAR_PREFIX}{station}"
+
+
+def emos_params(station: str, target: str) -> str:
+    return f"{EMOS_PARAMS_PREFIX}{station}:{target}"
+
+
+def alpha_weights(signal_id: str) -> str:
+    return f"{ALPHA_WEIGHTS_PREFIX}{signal_id}"
+
+
+def city_date_brackets(city: str, date: str) -> str:
+    return f"{CITY_BRACKETS_PREFIX}{city}:{date}"
+
+
+def city_deployed_cents(city: str) -> str:
+    return f"{CITY_DEPLOYED_PREFIX}{city}"
+
+
+def order_cooldown(ticker: str) -> str:
+    return f"{ORDER_COOLDOWN_PREFIX}{ticker}"
+
+
+def exit_cooldown(ticker: str) -> str:
+    return f"{EXIT_COOLDOWN_PREFIX}{ticker}"
