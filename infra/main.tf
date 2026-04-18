@@ -47,3 +47,28 @@ module "observability" {
   name_prefix        = local.name_prefix
   log_retention_days = var.log_retention_days
 }
+
+module "emos_refit" {
+  source = "./modules/lambda_agent"
+
+  name           = "emos_refit"
+  name_prefix    = local.name_prefix
+  handler        = "kalshibot4.agents.emos_refit.main.handler"
+  source_dir     = "${path.module}/../src/kalshibot4/agents/emos_refit"
+  role_arn       = module.iam.agent_role_arns["emos_refit"]
+  log_group_name = module.observability.log_group_names["emos_refit"]
+
+  schedule_expression = "rate(6 hours)"
+  timeout             = 600
+  memory_size         = 1024
+
+  vpc_config = {
+    subnet_ids         = module.network.private_subnet_ids
+    security_group_ids = [module.network.app_security_group_id]
+  }
+
+  environment_variables = {
+    S3_BUCKET  = module.s3.bucket_name
+    AWS_REGION = var.aws_region
+  }
+}

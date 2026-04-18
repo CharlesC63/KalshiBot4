@@ -30,6 +30,7 @@ from kalshibot4.shared.models import (
     EMOSParams,
     RiskStateSnapshot,
     TradeRecord,
+    TrainingSample,
     to_jsonable,
 )
 
@@ -197,3 +198,73 @@ class S3Client:
                 )
             )
         return records
+
+    # ---- Training samples (Agent 1 ingest + post-close → Agent 3 refit) ----
+
+    def put_training_sample(self, sample: TrainingSample) -> None:
+        """Write one (station, target, valid_date) training triplet to S3.
+
+        Agent 1 writes at ingestion (observation=None), then rewrites after
+        post-close with the observation filled in. Agent 3 reads the window
+        via `list_training_samples`.
+        """
+        self._put_json(
+            P.training_sample(sample.station, sample.target, sample.valid_date),
+            sample,
+        )
+
+    def get_training_sample(
+        self,
+        station: str,
+        target: str,
+        date: str,
+    ) -> TrainingSample | None:
+        payload = self._get_json(P.training_sample(station, target, date))
+        if payload is None:
+            return None
+        return TrainingSample(
+            **{k: v for k, v in payload.items() if k in TrainingSample.__dataclass_fields__}
+        )
+
+    def list_training_samples(
+        self,
+        station: str,
+        target: str,
+        since_date: str,
+        until_date: str,
+    ) -> list[TrainingSample]:
+        """Return every training sample with an observation in [since_date, until_date].
+
+        Both bounds are inclusive. Dates are parsed from the key (not the
+        payload) so a malformed body doesn't drop a whole listing. Samples
+        whose `observation` is None are filtered out — Agent 3 can only
+        fit on completed triplets.
+        """
+        prefix = P.training_sample_prefix(station, target)
+        paginator = self.conn.get_paginator("list_objects_v2")
+        out: list[TrainingSample] = []
+        for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+            for item in page.get("Contents", []) or []:
+                key = item["Key"]
+                # Key shape: training_samples/{station}/{target}/{date}.json
+                tail = key[len(prefix) :]
+                if not tail.endswith(".json"):
+                    continue
+                date_str = tail[: -len(".json")]
+                if date_str < since_date or date_str > until_date:
+                    continue
+                payload = self._get_json(key)
+                if payload is None:
+                    continue
+                sample = TrainingSample(
+                    **{
+                        k: v
+                        for k, v in payload.items()
+                        if k in TrainingSample.__dataclass_fields__
+                    }
+                )
+                if sample.observation is None:
+                    continue
+                out.append(sample)
+        out.sort(key=lambda s: s.valid_date)
+        return out

@@ -16,6 +16,7 @@ from kalshibot4.shared.models import (
     EMOSParams,
     RiskStateSnapshot,
     TradeRecord,
+    TrainingSample,
 )
 from kalshibot4.shared.s3 import paths as P
 from kalshibot4.shared.s3.client import S3Client, _dumps
@@ -137,3 +138,78 @@ def test_schema_version_mismatch_skips(s3: S3Client) -> None:
 def test_dumps_helper_carries_schema_version() -> None:
     payload = _dumps(EMOSParams(a=0, b=1, c=0, d=1, station="KNYC", target="max"))
     assert '"schema_version":"1"' in payload
+
+
+# ---------- Training samples ----------
+
+
+def _sample(
+    date: str,
+    *,
+    station: str = "KNYC",
+    target: str = "max",
+    mean: float = 70.0,
+    std: float = 2.0,
+    obs: float | None = 72.0,
+) -> TrainingSample:
+    return TrainingSample(
+        station=station,
+        target=target,
+        valid_date=date,
+        ensemble_mean=mean,
+        ensemble_std=std,
+        observation=obs,
+    )
+
+
+def test_training_sample_roundtrip(s3: S3Client) -> None:
+    sample = _sample("2026-04-10", mean=71.5, std=1.8, obs=73.0)
+    s3.put_training_sample(sample)
+    out = s3.get_training_sample("KNYC", "max", "2026-04-10")
+    assert out is not None
+    assert out.ensemble_mean == 71.5
+    assert out.observation == 73.0
+    assert out.valid_date == "2026-04-10"
+
+
+def test_training_sample_missing_returns_none(s3: S3Client) -> None:
+    assert s3.get_training_sample("KNYC", "max", "2026-04-10") is None
+
+
+def test_training_sample_allows_null_observation(s3: S3Client) -> None:
+    s3.put_training_sample(_sample("2026-04-11", obs=None))
+    out = s3.get_training_sample("KNYC", "max", "2026-04-11")
+    assert out is not None
+    assert out.observation is None
+
+
+def test_list_training_samples_filters_by_date_range(s3: S3Client) -> None:
+    for d in ["2026-04-01", "2026-04-05", "2026-04-10", "2026-04-15", "2026-04-20"]:
+        s3.put_training_sample(_sample(d))
+    # Inclusive on both bounds
+    out = s3.list_training_samples("KNYC", "max", "2026-04-05", "2026-04-15")
+    dates = [s.valid_date for s in out]
+    assert dates == ["2026-04-05", "2026-04-10", "2026-04-15"]
+
+
+def test_list_training_samples_skips_missing_observations(s3: S3Client) -> None:
+    s3.put_training_sample(_sample("2026-04-10", obs=72.0))
+    s3.put_training_sample(_sample("2026-04-11", obs=None))
+    s3.put_training_sample(_sample("2026-04-12", obs=73.5))
+    out = s3.list_training_samples("KNYC", "max", "2026-04-01", "2026-04-30")
+    dates = [s.valid_date for s in out]
+    assert dates == ["2026-04-10", "2026-04-12"]
+
+
+def test_list_training_samples_respects_station_target_scoping(s3: S3Client) -> None:
+    s3.put_training_sample(_sample("2026-04-10", station="KNYC", target="max"))
+    s3.put_training_sample(_sample("2026-04-10", station="KNYC", target="min"))
+    s3.put_training_sample(_sample("2026-04-10", station="KMIA", target="max"))
+    out = s3.list_training_samples("KNYC", "max", "2026-04-01", "2026-04-30")
+    assert len(out) == 1
+    assert out[0].station == "KNYC"
+    assert out[0].target == "max"
+
+
+def test_list_training_samples_empty_when_nothing_seeded(s3: S3Client) -> None:
+    assert s3.list_training_samples("KNYC", "max", "2026-01-01", "2026-12-31") == []
