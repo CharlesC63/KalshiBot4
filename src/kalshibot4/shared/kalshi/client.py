@@ -90,8 +90,8 @@ class Orderbook:
 
     def __post_init__(self):
         if self.yes_bids and self.yes_asks:
-            self.best_bid = self.yes_bids[0][0]   # highest YES bid
-            self.best_ask = self.yes_asks[0][0]    # lowest YES ask (already converted)
+            self.best_bid = self.yes_bids[0][0]  # highest YES bid
+            self.best_ask = self.yes_asks[0][0]  # lowest YES ask (already converted)
             self.mid_price = (self.best_bid + self.best_ask) / 2.0
             self.spread_cents = self.best_ask - self.best_bid
 
@@ -197,9 +197,7 @@ def _load_rsa_key():
             pem = settings.KALSHI_API_SECRET
         if not pem:
             raise ValueError("No Kalshi API RSA key configured. Set KALSHI_API_SECRET_RSA in .env")
-        _load_rsa_key._cached_key = serialization.load_pem_private_key(
-            pem.encode(), password=None
-        )
+        _load_rsa_key._cached_key = serialization.load_pem_private_key(pem.encode(), password=None)
     return _load_rsa_key._cached_key
 
 
@@ -290,9 +288,7 @@ def _request(
                 err_body = e.response.text
             except Exception:
                 err_body = "<could not read body>"
-            logger.error(
-                f"Kalshi API {e.response.status_code} {method} {path}: {err_body}"
-            )
+            logger.error(f"Kalshi API {e.response.status_code} {method} {path}: {err_body}")
             if attempt < _max_retries - 1 and e.response.status_code >= 500:
                 wait = _base_backoff * (2**attempt)
                 logger.warning(f"Kalshi API error {e.response.status_code}, retry in {wait:.1f}s")
@@ -328,9 +324,7 @@ def get_market(ticker: str) -> KalshiMarket:
 
     close_time = None
     if market.get("close_time"):
-        close_time = datetime.fromisoformat(
-            market["close_time"].replace("Z", "+00:00")
-        )
+        close_time = datetime.fromisoformat(market["close_time"].replace("Z", "+00:00"))
 
     return KalshiMarket(
         ticker=market["ticker"],
@@ -431,9 +425,7 @@ def get_trades(ticker: str, limit: int = 100) -> list[Trade]:
     for t in data.get("trades", []):
         created = None
         if t.get("created_time"):
-            created = datetime.fromisoformat(
-                t["created_time"].replace("Z", "+00:00")
-            )
+            created = datetime.fromisoformat(t["created_time"].replace("Z", "+00:00"))
         trades.append(
             Trade(
                 ticker=ticker,
@@ -593,9 +585,7 @@ def get_positions() -> list[Position]:
 
         side = "yes" if position_fp_val > 0 else "no"
         total_traded = float(p.get("total_traded_dollars", "0"))
-        avg_price_cents = (
-            round(total_traded / contracts * 100, 2) if contracts > 0 else 0.0
-        )
+        avg_price_cents = round(total_traded / contracts * 100, 2) if contracts > 0 else 0.0
         positions.append(
             Position(
                 ticker=p.get("ticker", ""),
@@ -631,9 +621,7 @@ def _parse_market_response(market: dict) -> KalshiMarket:
     """
     close_time = None
     if market.get("close_time"):
-        close_time = datetime.fromisoformat(
-            market["close_time"].replace("Z", "+00:00")
-        )
+        close_time = datetime.fromisoformat(market["close_time"].replace("Z", "+00:00"))
 
     # Dollar-denominated fields (strings like "0.45") — preferred
     if market.get("yes_bid_dollars") is not None:
@@ -697,7 +685,7 @@ def discover_active_markets(
     Returns:
         List of KalshiMarket objects for all discovered markets.
     """
-    from kalshibot4.shared.settlement.intelligence import TICKER_PREFIX_TO_ICAO
+    from kalshibot4.shared.settlement.parsing import TICKER_PREFIX_TO_ICAO
 
     if series_prefixes is None:
         series_prefixes = list(TICKER_PREFIX_TO_ICAO.keys())
@@ -717,9 +705,7 @@ def discover_active_markets(
                     if m.ticker not in seen_tickers:
                         seen_tickers.add(m.ticker)
                         all_markets.append(m)
-                logger.info(
-                    f"Discovered {len(markets)} markets for series {series_ticker}"
-                )
+                logger.info(f"Discovered {len(markets)} markets for series {series_ticker}")
                 found_for_prefix = True
                 break  # Got results, skip fallback
 
@@ -772,7 +758,7 @@ def discover_markets_for_stations(
     Returns:
         Dict mapping station ICAO to list of active KalshiMarket objects.
     """
-    from kalshibot4.shared.settlement.intelligence import TICKER_PREFIX_TO_ICAO
+    from kalshibot4.shared.settlement.parsing import TICKER_PREFIX_TO_ICAO
 
     # Build reverse mapping: ICAO -> list of prefixes
     icao_to_prefixes: dict[str, list[str]] = {}
@@ -799,8 +785,7 @@ def discover_markets_for_stations(
         ticker_upper = market.ticker.upper()
         for prefix, icao in TICKER_PREFIX_TO_ICAO.items():
             if icao in stations and (
-                ticker_upper.startswith(prefix)
-                or ticker_upper.startswith(f"KX{prefix}")
+                ticker_upper.startswith(prefix) or ticker_upper.startswith(f"KX{prefix}")
             ):
                 result[icao].append(market)
                 break
