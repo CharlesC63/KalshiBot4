@@ -33,9 +33,10 @@ import base64
 import json
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable
+from typing import Any
 
 import httpx
 import pandas as pd
@@ -44,7 +45,6 @@ from cryptography.hazmat.primitives.asymmetric import padding as asym_padding
 from loguru import logger
 
 from kalshibot4.shared.config import settings
-
 
 # --- Data Classes ---
 
@@ -368,8 +368,8 @@ def _parse_ob_levels(raw_levels: list) -> list[list[int]]:
             price_raw, size_raw = level
             if isinstance(price_raw, str):
                 # Dollar string format: "0.1200" -> 12 cents
-                price_cents = int(round(float(price_raw) * 100))
-                size = int(round(float(size_raw)))
+                price_cents = round(float(price_raw) * 100)
+                size = round(float(size_raw))
             else:
                 # Legacy int format: already in cents
                 price_cents = int(price_raw)
@@ -437,8 +437,8 @@ def get_trades(ticker: str, limit: int = 100) -> list[Trade]:
         trades.append(
             Trade(
                 ticker=ticker,
-                price_cents=int(round(float(t.get("yes_price_dollars", "0")) * 100)),
-                count=int(round(float(t.get("count_fp", "0")))),
+                price_cents=round(float(t.get("yes_price_dollars", "0")) * 100),
+                count=round(float(t.get("count_fp", "0"))),
                 side="yes" if t.get("taker_side") == "yes" else "no",
                 created_time=created,
             )

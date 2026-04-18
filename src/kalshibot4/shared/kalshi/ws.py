@@ -22,8 +22,8 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Awaitable, Callable
 
 from loguru import logger
 
@@ -297,8 +297,8 @@ class KalshiWSClient:
         price_dollars = data.get("price_dollars", "0")
         delta_fp = data.get("delta_fp", "0")
 
-        price_cents = int(round(float(price_dollars) * 100))
-        new_size = int(round(float(delta_fp)))
+        price_cents = round(float(price_dollars) * 100)
+        new_size = round(float(delta_fp))
 
         yes_bids = {price: size for price, size in existing.yes_bids}
         no_bids = {price: size for price, size in existing.no_bids_raw}
