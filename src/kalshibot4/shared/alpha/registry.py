@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from loguru import logger
@@ -31,7 +31,7 @@ from loguru import logger
 from kalshibot4.shared.models import CalibratedForecast
 
 
-class SignalFamily(str, Enum):
+class SignalFamily(StrEnum):
     """Three independent information sources for alpha; diversify across families."""
 
     MODEL_DIVERGENCE = "MODEL_DIVERGENCE"
