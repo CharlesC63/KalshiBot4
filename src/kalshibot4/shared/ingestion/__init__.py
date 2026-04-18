@@ -1,7 +1,4 @@
-"""Ingestion clients — ensemble forecasts (Open-Meteo Pro) and NWS.
-
-Synoptic (METAR) lives alongside in `synoptic.py` once task 6 lands.
-"""
+"""Ingestion clients — ensemble forecasts (Open-Meteo Pro), NWS, Synoptic METAR."""
 
 from kalshibot4.shared.ingestion.ensemble import (
     EnsembleData,
@@ -20,6 +17,12 @@ from kalshibot4.shared.ingestion.nws import (
     fetch_nws_hourly,
     get_seasonal_correction,
 )
+from kalshibot4.shared.ingestion.synoptic import (
+    fetch_daily_max_min,
+    fetch_omo_6hr_max,
+    fetch_recent_metars,
+    is_dst_active,
+)
 
 __all__ = [
     "NWS_BIAS_TABLE",
@@ -30,9 +33,13 @@ __all__ = [
     "NWSPeriod",
     "compute_grand_ensemble_pdf",
     "detect_nws_warm_bias",
+    "fetch_daily_max_min",
     "fetch_ensemble",
     "fetch_nws_cli_report",
     "fetch_nws_forecast",
     "fetch_nws_hourly",
+    "fetch_omo_6hr_max",
+    "fetch_recent_metars",
     "get_seasonal_correction",
+    "is_dst_active",
 ]
