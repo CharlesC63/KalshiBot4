@@ -51,3 +51,13 @@ output "log_group_names" {
   description = "CloudWatch log groups per agent."
   value       = module.observability.log_group_names
 }
+
+output "ecr_lambdas_repository_url" {
+  description = "ECR repo URL for the shared Lambda container image."
+  value       = aws_ecr_repository.lambdas.repository_url
+}
+
+output "ecr_alpha_miner_repository_url" {
+  description = "ECR repo URL for the alpha miner container image."
+  value       = aws_ecr_repository.alpha_miner.repository_url
+}

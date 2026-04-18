@@ -1,23 +1,15 @@
-# Reusable Lambda agent module.
+# Reusable container-image Lambda module (Agents 3, 5).
 #
-# Packages `source_dir` into a zip, creates the function, wires it to a
-# pre-existing CloudWatch log group, and schedules it with EventBridge.
-# EC2/ECS agents use different modules — this is Lambda-only (Agents 3, 5).
+# The image is built + pushed out-of-band (see `make lambda-image-push`);
+# Terraform only references an image URI. This keeps `terraform apply`
+# fast and deterministic — no `archive_file` time bomb, no "works on my
+# laptop" zips, and scipy/numpy binary wheels ship cleanly.
 #
-# Runtime deps (numpy/scipy for Agent 3) are NOT handled here — Wave 2 will
-# add a Docker-based build that lands wheels next to the source tree before
-# `archive_file` runs. For now the zip shape is correct and Terraform
-# validate/plan succeed without executing the build.
+# Handler selection: both functions share one image (same deps, same
+# source tree); `image_config.command` picks the handler per-function.
 
 locals {
   function_name = "${var.name_prefix}-${var.name}"
-  build_zip     = "${path.module}/build/${local.function_name}.zip"
-}
-
-data "archive_file" "lambda" {
-  type        = "zip"
-  source_dir  = var.source_dir
-  output_path = local.build_zip
 }
 
 # Look up the pre-created log group by name (owned by modules/observability).
@@ -28,13 +20,14 @@ data "aws_cloudwatch_log_group" "agent" {
 resource "aws_lambda_function" "this" {
   function_name = local.function_name
   role          = var.role_arn
-  handler       = var.handler
-  runtime       = var.runtime
+  package_type  = "Image"
+  image_uri     = var.image_uri
   timeout       = var.timeout
   memory_size   = var.memory_size
 
-  filename         = data.archive_file.lambda.output_path
-  source_code_hash = data.archive_file.lambda.output_base64sha256
+  image_config {
+    command = [var.handler]
+  }
 
   logging_config {
     log_format = "JSON"

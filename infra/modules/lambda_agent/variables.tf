@@ -9,18 +9,12 @@ variable "name_prefix" {
 }
 
 variable "handler" {
-  description = "Python dotted path to the handler (e.g. 'kalshibot4.agents.emos_refit.main.handler')."
+  description = "Python dotted path to the handler (e.g. 'kalshibot4.agents.emos_refit.main.handler'). Passed as the image CMD override."
   type        = string
 }
 
-variable "runtime" {
-  description = "Lambda runtime. Python 3.11 matches the monorepo `requires-python`."
-  type        = string
-  default     = "python3.11"
-}
-
-variable "source_dir" {
-  description = "Local directory to zip into the Lambda deployment package."
+variable "image_uri" {
+  description = "Fully-qualified ECR image URI including tag (e.g. '1234.dkr.ecr.us-east-1.amazonaws.com/kb4-lambdas:abc123')."
   type        = string
 }
 

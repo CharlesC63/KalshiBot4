@@ -36,9 +36,8 @@ variable "env" {
 }
 
 variable "image" {
-  description = "Container image. Wave 1 uses the upstream python slim placeholder; Wave 2 switches to our built image."
+  description = "Fully-qualified ECR image URI for the alpha miner (built via `make alpha-miner-image-push`)."
   type        = string
-  default     = "public.ecr.aws/docker/library/python:3.11-slim"
 }
 
 variable "cpu" {

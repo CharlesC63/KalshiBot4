@@ -45,3 +45,15 @@ variable "prometheus_pushgateway_url" {
   type        = string
   default     = ""
 }
+
+variable "lambda_image_tag" {
+  description = "ECR tag for the shared Lambda container image. `make lambda-image-push` builds + pushes this; then `terraform apply -var='lambda_image_tag=...'` updates the Lambdas."
+  type        = string
+  default     = "bootstrap"
+}
+
+variable "alpha_miner_image_tag" {
+  description = "ECR tag for the alpha miner container image."
+  type        = string
+  default     = "bootstrap"
+}

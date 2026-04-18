@@ -1,0 +1,26 @@
+# Alpha Miner container image — nightly ECS Fargate task.
+#
+# Unlike the Lambda image, this one runs `python -m
+# kalshibot4.agents.alpha_miner.main` directly (no Lambda runtime shim),
+# so a plain python:3.11-slim base is right.
+#
+# Build from repo root:
+#   docker build -f infra/docker/Dockerfile.alpha_miner -t kb4-alpha-miner:<tag> .
+FROM python:3.11-slim
+
+# Stop pip from writing .pyc caches to a read-only prod layer and keep
+# stdout unbuffered so CloudWatch logs show immediately.
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+COPY pyproject.toml ./
+COPY src/ ./src/
+
+RUN pip install .
+
+# EventBridge → ECS RunTask can override this, but defaulting here means a
+# `docker run` of the image does the right thing for local smoke tests.
+CMD ["python", "-m", "kalshibot4.agents.alpha_miner.main"]

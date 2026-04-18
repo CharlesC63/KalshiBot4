@@ -1,0 +1,24 @@
+# Shared container image for KB4 Lambda agents (emos_refit, decay_monitor).
+#
+# Both functions install identical deps; the per-function handler is
+# selected at deploy time via the Lambda `image_config.command` override.
+# Keeping them on one image halves ECR storage and CI build time.
+#
+# Build from the repo root so the COPY paths resolve:
+#   docker build -f infra/docker/Dockerfile.lambda -t kb4-lambdas:<tag> .
+FROM public.ecr.aws/lambda/python:3.11
+
+# Install the KB4 package plus runtime deps into the Lambda task root.
+# The Lambda base image sets LAMBDA_TASK_ROOT=/var/task and adds it to
+# PYTHONPATH, so `pip install --target` is what makes the handler module
+# importable by the runtime shim.
+WORKDIR /build
+COPY pyproject.toml ./
+COPY src/ ./src/
+
+RUN pip install --no-cache-dir . --target ${LAMBDA_TASK_ROOT}
+
+WORKDIR ${LAMBDA_TASK_ROOT}
+
+# Default handler — overridden per-function via image_config.command.
+CMD ["kalshibot4.agents.emos_refit.main.handler"]

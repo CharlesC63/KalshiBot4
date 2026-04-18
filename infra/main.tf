@@ -74,13 +74,46 @@ module "trading" {
   log_group_name            = module.observability.log_group_names["trading"]
 }
 
+# Shared ECR repository for both Lambda agents (emos_refit, decay_monitor).
+# Same image content, different `image_config.command` per function — see
+# modules/lambda_agent/main.tf.
+resource "aws_ecr_repository" "lambdas" {
+  name                 = "${local.name_prefix}-lambdas"
+  image_tag_mutability = "MUTABLE"
+
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+}
+
+resource "aws_ecr_lifecycle_policy" "lambdas" {
+  repository = aws_ecr_repository.lambdas.name
+
+  policy = jsonencode({
+    rules = [{
+      rulePriority = 1
+      description  = "Keep the 10 most recent images; expire the rest."
+      selection = {
+        tagStatus   = "any"
+        countType   = "imageCountMoreThan"
+        countNumber = 10
+      }
+      action = { type = "expire" }
+    }]
+  })
+}
+
+locals {
+  lambda_image_uri = "${aws_ecr_repository.lambdas.repository_url}:${var.lambda_image_tag}"
+}
+
 module "emos_refit" {
   source = "./modules/lambda_agent"
 
   name           = "emos_refit"
   name_prefix    = local.name_prefix
   handler        = "kalshibot4.agents.emos_refit.main.handler"
-  source_dir     = "${path.module}/../src/kalshibot4/agents/emos_refit"
+  image_uri      = local.lambda_image_uri
   role_arn       = module.iam.agent_role_arns["emos_refit"]
   log_group_name = module.observability.log_group_names["emos_refit"]
 
@@ -122,6 +155,32 @@ resource "aws_iam_role_policy_attachment" "alpha_miner_exec" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
+resource "aws_ecr_repository" "alpha_miner" {
+  name                 = "${local.name_prefix}-alpha-miner"
+  image_tag_mutability = "MUTABLE"
+
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+}
+
+resource "aws_ecr_lifecycle_policy" "alpha_miner" {
+  repository = aws_ecr_repository.alpha_miner.name
+
+  policy = jsonencode({
+    rules = [{
+      rulePriority = 1
+      description  = "Keep the 10 most recent images; expire the rest."
+      selection = {
+        tagStatus   = "any"
+        countType   = "imageCountMoreThan"
+        countNumber = 10
+      }
+      action = { type = "expire" }
+    }]
+  })
+}
+
 module "alpha_miner" {
   source = "./modules/ecs_alpha_miner"
 
@@ -132,6 +191,7 @@ module "alpha_miner" {
   execution_role_arn = aws_iam_role.alpha_miner_exec.arn
   log_group_name     = "/kalshibot4/alpha_miner"
   aws_region         = var.aws_region
+  image              = "${aws_ecr_repository.alpha_miner.repository_url}:${var.alpha_miner_image_tag}"
 
   env = {
     REDIS_URL              = "redis://${module.redis.primary_endpoint}:${module.redis.port}/0"
@@ -149,7 +209,7 @@ module "decay_monitor" {
   name           = "decay_monitor"
   name_prefix    = local.name_prefix
   handler        = "kalshibot4.agents.decay_monitor.main.handler"
-  source_dir     = "${path.module}/../src/kalshibot4/agents/decay_monitor"
+  image_uri      = local.lambda_image_uri
   role_arn       = module.iam.agent_role_arns["decay_monitor"]
   log_group_name = module.observability.log_group_names["decay_monitor"]
 

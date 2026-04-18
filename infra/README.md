@@ -83,15 +83,30 @@ REDIS_URL=rediss://:$(aws secretsmanager get-secret-value --secret-id $PREFIX/re
 S3_BUCKET=$(terraform output -raw s3_bucket_name)
 ```
 
-## Wave 1 hookups (not yet landed)
+## Container images (Wave 2)
 
-Each of the following modules will be added in the matching agent's build
-task and consumed from `main.tf`:
+Lambda agents (emos_refit, decay_monitor) run as container Lambdas; the
+alpha miner runs as an ECS Fargate task. Both pull from ECR repos created
+by this stack. The first `terraform apply` creates empty repos and
+references a `bootstrap` tag that doesn't exist yet — you must push an
+image before the Lambda functions will come up healthy.
 
-- `modules/ec2_agent/` — AMI + systemd + CloudWatch agent (ingestion, trading)
-- `modules/lambda_agent/` — zip + EventBridge rule (emos_refit, decay_monitor)
-- `modules/ecs_alpha_miner/` — ECS task + scheduled rule
+```bash
+# One-time: empty ECR repos are created by the first apply. That apply will
+# show the Lambda functions as failed until an image is pushed.
+make infra-apply
 
-They'll reference outputs already exposed here: `agent_role_arns`,
-`private_subnet_ids`, `public_subnet_ids`, `app_security_group_id`,
-`redis_primary_endpoint`, `s3_bucket_name`, `log_group_names`.
+# Build + push both images (tag defaults to short git sha):
+make images-push
+
+# Point Terraform at the new images:
+TAG=$(git rev-parse --short HEAD)
+cd infra
+terraform apply \
+  -var-file=staging.tfvars \
+  -var="lambda_image_tag=$TAG" \
+  -var="alpha_miner_image_tag=$TAG"
+```
+
+Subsequent code changes are deployed with the same three commands
+(`make images-push` then apply with the new TAG).

@@ -1,0 +1,16 @@
+**/__pycache__
+**/*.pyc
+**/*.pyo
+.venv
+.mypy_cache
+.pytest_cache
+.ruff_cache
+.tox
+build
+dist
+*.egg-info
+tests
+docs
+infra/modules/*/build
+.git
+.github
