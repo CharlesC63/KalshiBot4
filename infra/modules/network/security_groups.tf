@@ -48,3 +48,16 @@ resource "aws_security_group_rule" "redis_egress_none" {
   cidr_blocks       = ["127.0.0.1/32"]
   description       = "Redis does not initiate outbound; pinhole to loopback only"
 }
+
+# Pushgateway lives on Agent 1's box; other agents push metrics to it over
+# the VPC. Allow 9091 from anything wearing the app SG to anything wearing
+# the app SG (self-referential rule).
+resource "aws_security_group_rule" "pushgateway_ingress_from_app" {
+  type                     = "ingress"
+  from_port                = 9091
+  to_port                  = 9091
+  protocol                 = "tcp"
+  security_group_id        = aws_security_group.app.id
+  source_security_group_id = aws_security_group.app.id
+  description              = "Prometheus pushgateway on Agent 1 - reachable by other agents"
+}

@@ -48,6 +48,32 @@ module "observability" {
   log_retention_days = var.log_retention_days
 }
 
+# Grafana admin password — generated once per workspace, persisted in
+# Secrets Manager so ops can look it up (`aws secretsmanager get-secret-value
+# --secret-id <prefix>/grafana_admin_password`). The plaintext is also
+# interpolated into the ingestion user_data, which is only readable from
+# inside the instance (IMDSv2 required) and from Terraform state.
+resource "random_password" "grafana_admin" {
+  length  = 24
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "grafana_admin" {
+  name        = "${local.name_prefix}/grafana_admin_password"
+  description = "Admin password for the Grafana instance on Agent 1's box. Reach Grafana via SSM port forwarding to 127.0.0.1:3000."
+}
+
+resource "aws_secretsmanager_secret_version" "grafana_admin" {
+  secret_id     = aws_secretsmanager_secret.grafana_admin.id
+  secret_string = random_password.grafana_admin.result
+}
+
+locals {
+  ingestion_user_data = templatefile("${path.module}/templates/observability_userdata.sh.tpl", {
+    grafana_admin_password = random_password.grafana_admin.result
+  })
+}
+
 module "ingestion" {
   source = "./modules/ec2_agent"
 
@@ -59,6 +85,14 @@ module "ingestion" {
   iam_instance_profile_name = module.iam.ec2_instance_profile_names["ingestion"]
   metrics_port              = 9101
   log_group_name            = module.observability.log_group_names["ingestion"]
+  user_data                 = local.ingestion_user_data
+}
+
+# Other agents push metrics to the pushgateway running on Agent 1. Root
+# ignores `var.prometheus_pushgateway_url` when non-empty (escape hatch for
+# pointing at an external gateway during an outage).
+locals {
+  pushgateway_url = var.prometheus_pushgateway_url != "" ? var.prometheus_pushgateway_url : "http://${module.ingestion.private_ip}:9091"
 }
 
 module "trading" {
@@ -127,8 +161,9 @@ module "emos_refit" {
   }
 
   environment_variables = {
-    S3_BUCKET  = module.s3.bucket_name
-    AWS_REGION = var.aws_region
+    S3_BUCKET              = module.s3.bucket_name
+    AWS_REGION             = var.aws_region
+    PROMETHEUS_PUSHGATEWAY = local.pushgateway_url
   }
 }
 
@@ -197,9 +232,8 @@ module "alpha_miner" {
     REDIS_URL              = "redis://${module.redis.primary_endpoint}:${module.redis.port}/0"
     S3_BUCKET              = local.bucket_name
     AWS_REGION             = var.aws_region
-    PROMETHEUS_PUSHGATEWAY = "http://prometheus-pushgateway.internal:9091"
-    # SLACK_WEBHOOK is pulled from Secrets Manager at runtime — not injected
-    # here because the secret value is populated out-of-band (see modules/secrets).
+    PROMETHEUS_PUSHGATEWAY = local.pushgateway_url
+    SLACK_WEBHOOK          = module.secrets.secret_arns["slack_webhook"]
   }
 }
 
@@ -225,6 +259,6 @@ module "decay_monitor" {
   environment_variables = {
     REDIS_URL              = "redis://${module.redis.primary_endpoint}:${module.redis.port}/0"
     SLACK_WEBHOOK          = module.secrets.secret_arns["slack_webhook"]
-    PROMETHEUS_PUSHGATEWAY = var.prometheus_pushgateway_url
+    PROMETHEUS_PUSHGATEWAY = local.pushgateway_url
   }
 }

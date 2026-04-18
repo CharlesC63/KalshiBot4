@@ -57,6 +57,21 @@ output "ecr_lambdas_repository_url" {
   value       = aws_ecr_repository.lambdas.repository_url
 }
 
+output "ingestion_instance_id" {
+  description = "EC2 instance id for the ingestion box (also hosts pushgateway + Grafana). Used for SSM port forwarding."
+  value       = module.ingestion.instance_id
+}
+
+output "pushgateway_url" {
+  description = "VPC-internal pushgateway URL; injected into Lambda + alpha miner env."
+  value       = local.pushgateway_url
+}
+
+output "grafana_admin_secret_arn" {
+  description = "Secrets Manager ARN holding the Grafana admin password. Reach Grafana via SSM port forwarding."
+  value       = aws_secretsmanager_secret.grafana_admin.arn
+}
+
 output "ecr_alpha_miner_repository_url" {
   description = "ECR repo URL for the alpha miner container image."
   value       = aws_ecr_repository.alpha_miner.repository_url
