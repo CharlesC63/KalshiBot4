@@ -98,3 +98,47 @@ module "emos_refit" {
     AWS_REGION = var.aws_region
   }
 }
+
+# ECS execution role for the alpha miner task — separate from the task role
+# (application perms). Only needs to pull the image and ship logs.
+data "aws_iam_policy_document" "alpha_miner_exec_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["ecs-tasks.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "alpha_miner_exec" {
+  name               = "${local.name_prefix}-alpha-miner-exec"
+  assume_role_policy = data.aws_iam_policy_document.alpha_miner_exec_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "alpha_miner_exec" {
+  role       = aws_iam_role.alpha_miner_exec.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+module "alpha_miner" {
+  source = "./modules/ecs_alpha_miner"
+
+  name               = "${local.name_prefix}-alpha-miner"
+  subnet_ids         = module.network.private_subnet_ids
+  security_group_ids = [module.network.app_security_group_id]
+  task_role_arn      = module.iam.agent_role_arns["alpha_miner"]
+  execution_role_arn = aws_iam_role.alpha_miner_exec.arn
+  log_group_name     = "/kalshibot4/alpha_miner"
+  aws_region         = var.aws_region
+
+  env = {
+    REDIS_URL              = "redis://${module.redis.primary_endpoint}:${module.redis.port}/0"
+    S3_BUCKET              = local.bucket_name
+    AWS_REGION             = var.aws_region
+    PROMETHEUS_PUSHGATEWAY = "http://prometheus-pushgateway.internal:9091"
+    # SLACK_WEBHOOK is pulled from Secrets Manager at runtime — not injected
+    # here because the secret value is populated out-of-band (see modules/secrets).
+  }
+}
