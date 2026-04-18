@@ -63,6 +63,9 @@ namespaces = false
 [tool.setuptools.package-dir]
 "" = "src"
 
+[tool.setuptools.package-data]
+"kalshibot4.shared.config" = ["*.yaml"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
