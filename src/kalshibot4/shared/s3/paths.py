@@ -22,6 +22,7 @@ ALPHA_STORE_PREFIX = "alpha_store/"
 REPORTS_PREFIX = "reports/"
 RISK_STATE_PREFIX = "risk_state/"
 TRADE_HISTORY_PREFIX = "trade_history/"
+TRAINING_SAMPLES_PREFIX = "training_samples/"
 
 ALPHA_WEIGHTS_KEY = f"{ALPHA_STORE_PREFIX}weights.json"
 
@@ -40,3 +41,11 @@ def risk_state(date: str) -> str:
 
 def trade_history(date: str) -> str:
     return f"{TRADE_HISTORY_PREFIX}{date}.jsonl"
+
+
+def training_sample(station: str, target: str, date: str) -> str:
+    return f"{TRAINING_SAMPLES_PREFIX}{station}/{target}/{date}.json"
+
+
+def training_sample_prefix(station: str, target: str) -> str:
+    return f"{TRAINING_SAMPLES_PREFIX}{station}/{target}/"

@@ -72,6 +72,24 @@ class EnsemblePercentiles:
 
 
 @dataclass
+class TrainingSample:
+    """One (ensemble forecast, observation) triplet used to refit EMOS.
+
+    Agent 1 writes the forecast fields at ingestion time; the observation
+    field is filled in post-close once the NWS CLI report is available.
+    Agent 3 reads the 30-day window from S3 to refit.
+    """
+
+    station: str
+    target: str  # "max" | "min"
+    valid_date: str  # ISO date the obs was valid for
+    ensemble_mean: float
+    ensemble_std: float
+    observation: float | None = None  # filled at post-close
+    schema_version: str = SCHEMA_VERSION
+
+
+@dataclass
 class EMOSParams:
     """Fitted EMOS parameters for a single (station, target).
 
