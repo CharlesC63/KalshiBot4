@@ -10,6 +10,8 @@ from __future__ import annotations
 import httpx
 from loguru import logger
 
+from kalshibot4.shared.secrets import resolve_secret_value
+
 
 def post_critical_decay_alert(
     webhook_url: str,
@@ -19,9 +21,13 @@ def post_critical_decay_alert(
 ) -> bool:
     """Fire a Slack alert for a signal that hit critical decay.
 
+    `webhook_url` may be either a literal Slack URL or a Secrets Manager
+    ARN (Terraform injects the ARN in prod).
+
     Returns True on HTTP 2xx, False otherwise (or when `webhook_url` is
     empty). Never raises.
     """
+    webhook_url = resolve_secret_value(webhook_url)
     if not webhook_url:
         logger.warning("Slack webhook unset; skipping critical alert for {}", signal_id)
         return False

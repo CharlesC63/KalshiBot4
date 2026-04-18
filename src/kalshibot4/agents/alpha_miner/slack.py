@@ -10,6 +10,8 @@ from __future__ import annotations
 import httpx
 from loguru import logger
 
+from kalshibot4.shared.secrets import resolve_secret_value
+
 # Slack accepts up to 40,000 chars per text block. Miner reports are small
 # but we cap to avoid payload-rejected responses on a runaway table.
 SLACK_TEXT_CAP = 35_000
@@ -18,10 +20,14 @@ SLACK_TEXT_CAP = 35_000
 def post_to_slack(webhook_url: str, markdown_body: str) -> None:
     """POST the report to a Slack incoming-webhook URL.
 
+    `webhook_url` may be either a literal Slack URL or a Secrets Manager
+    ARN (Terraform injects the ARN in prod).
+
     No-op (with a warning) if `webhook_url` is empty — the miner should
     still write to S3 and emit metrics even without Slack configured.
     Raises on non-2xx HTTP response so `main.run()` can exit non-zero.
     """
+    webhook_url = resolve_secret_value(webhook_url)
     if not webhook_url:
         logger.warning("Slack webhook not configured; skipping Slack post")
         return
