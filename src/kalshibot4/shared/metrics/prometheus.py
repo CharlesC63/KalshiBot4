@@ -1,0 +1,163 @@
+"""Prometheus metrics for KB4 agents.
+
+One module that enumerates every metric KB4 emits so producers and
+consumers (Grafana dashboards, alert rules) share a single schema.
+Prefix is always `kb4_`.
+
+Two delivery modes:
+* **HTTP `/metrics` endpoint** for long-running agents (Agent 1 on
+  :9101, Agent 2 on :9102) — via `start_metrics_server(port)`.
+* **Pushgateway** for short-lived Lambdas (Agent 3, 5) — via
+  `push_metrics(job)` using `settings.PROMETHEUS_PUSHGATEWAY`.
+
+Every metric is defined against the default `REGISTRY` so
+`start_metrics_server` serves all of them. A Lambda that only wants to
+push a subset can build its own `CollectorRegistry` and pass it.
+"""
+
+from __future__ import annotations
+
+import time
+
+from prometheus_client import (
+    REGISTRY,
+    CollectorRegistry,
+    Counter,
+    Gauge,
+    Histogram,
+    push_to_gateway,
+    start_http_server,
+)
+
+from kalshibot4.shared.config import settings
+
+# ---- Common per-agent health ----
+
+AGENT_HEARTBEAT = Gauge(
+    "kb4_agent_heartbeat_timestamp_seconds",
+    "Unix timestamp of the last successful agent iteration.",
+    ["agent"],
+)
+AGENT_ERRORS_TOTAL = Counter(
+    "kb4_agent_errors_total",
+    "Errors raised inside an agent loop, labeled by source module.",
+    ["agent", "source"],
+)
+AGENT_TASK_DURATION_SECONDS = Histogram(
+    "kb4_agent_task_duration_seconds",
+    "Duration of a named sub-task within an agent iteration.",
+    ["agent", "task"],
+)
+
+# ---- Agent 1: Ingestion ----
+
+INGESTION_FETCH_TOTAL = Counter(
+    "kb4_ingestion_fetch_total",
+    "External fetches by source and outcome.",
+    ["source", "outcome"],  # source=open_meteo|synoptic|nws; outcome=ok|error|empty
+)
+INGESTION_STALE_SECONDS = Gauge(
+    "kb4_ingestion_stale_seconds",
+    "Age of the freshest forecast written to Redis per station/target.",
+    ["station", "target"],
+)
+
+# ---- Agent 2: Trading ----
+
+TRADING_ORDERS_TOTAL = Counter(
+    "kb4_trading_orders_total",
+    "Order attempts by side and outcome.",
+    ["side", "outcome"],  # side=buy_yes|buy_no|sell_yes|sell_no; outcome=filled|rejected|canceled
+)
+TRADING_BANKROLL_CENTS = Gauge(
+    "kb4_trading_bankroll_cents",
+    "Current bankroll in cents.",
+)
+TRADING_DAILY_PNL_CENTS = Gauge(
+    "kb4_trading_daily_pnl_cents",
+    "Running daily PnL in cents.",
+)
+TRADING_OPEN_POSITIONS = Gauge(
+    "kb4_trading_open_positions",
+    "Number of open positions.",
+)
+TRADING_WS_RECONNECTS_TOTAL = Counter(
+    "kb4_trading_ws_reconnects_total",
+    "Kalshi WS reconnect events.",
+)
+
+# ---- Agent 3: EMOS Refitter ----
+
+EMOS_FIT_DURATION_SECONDS = Histogram(
+    "kb4_emos_fit_duration_seconds",
+    "Time to fit EMOS params per (station, target).",
+    ["station", "target"],
+)
+EMOS_FIT_CRPS = Gauge(
+    "kb4_emos_fit_crps",
+    "Post-fit CRPS on validation window per (station, target).",
+    ["station", "target"],
+)
+EMOS_FIT_LAST_SUCCESS_TIMESTAMP = Gauge(
+    "kb4_emos_fit_last_success_timestamp_seconds",
+    "Unix timestamp of the last successful fit per (station, target).",
+    ["station", "target"],
+)
+
+# ---- Agent 4: Alpha Miner ----
+
+ALPHA_MINER_LAST_RUN_TIMESTAMP = Gauge(
+    "kb4_alpha_miner_last_run_timestamp_seconds",
+    "Unix timestamp of the last completed alpha miner run.",
+)
+ALPHA_SIGNAL_IC = Gauge(
+    "kb4_alpha_signal_ic",
+    "Walk-forward IC per signal from the last miner run.",
+    ["signal_id"],
+)
+
+# ---- Agent 5: Decay Monitor ----
+
+ALPHA_LIVE_IC = Gauge(
+    "kb4_alpha_live_ic",
+    "Rolling live IC per signal from the decay monitor.",
+    ["signal_id"],
+)
+ALPHA_WEIGHT_ADJUSTMENTS_TOTAL = Counter(
+    "kb4_alpha_weight_adjustments_total",
+    "Alpha weight adjustments by signal and direction.",
+    ["signal_id", "direction"],  # direction=scaled_down|reactivated|disabled
+)
+
+
+# ---- Helpers ----
+
+
+def start_metrics_server(port: int) -> None:
+    """Start the HTTP `/metrics` endpoint on `port` for long-running agents."""
+    start_http_server(port)
+
+
+def push_metrics(
+    job: str,
+    gateway: str | None = None,
+    registry: CollectorRegistry | None = None,
+) -> None:
+    """Push the current metric snapshot to the Prometheus pushgateway.
+
+    Used by Lambda agents (3, 5) that exit before a scrape could see them.
+    `job` becomes the `job` label in the gateway (typically the agent name).
+    """
+    push_to_gateway(
+        gateway or settings.PROMETHEUS_PUSHGATEWAY,
+        job=job,
+        registry=registry or REGISTRY,
+    )
+
+
+def heartbeat(agent: str) -> None:
+    AGENT_HEARTBEAT.labels(agent=agent).set(time.time())
+
+
+def record_error(agent: str, source: str) -> None:
+    AGENT_ERRORS_TOTAL.labels(agent=agent, source=source).inc()
