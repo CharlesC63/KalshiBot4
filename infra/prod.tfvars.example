@@ -1,0 +1,7 @@
+# Prod overrides. `terraform apply -var-file=prod.tfvars` after
+# `terraform workspace select prod`.
+
+aws_region         = "us-east-1"
+vpc_cidr           = "10.1.0.0/16"
+redis_node_type    = "cache.t4g.medium"
+log_retention_days = 90

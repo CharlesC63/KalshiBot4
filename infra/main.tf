@@ -1,0 +1,49 @@
+locals {
+  name_prefix = "${var.project}-${terraform.workspace}"
+  bucket_name = var.s3_bucket_suffix == "" ? local.name_prefix : "${local.name_prefix}-${var.s3_bucket_suffix}"
+}
+
+module "network" {
+  source = "./modules/network"
+
+  name_prefix        = local.name_prefix
+  vpc_cidr           = var.vpc_cidr
+  availability_zones = var.availability_zones
+}
+
+module "s3" {
+  source = "./modules/s3"
+
+  bucket_name = local.bucket_name
+}
+
+module "redis" {
+  source = "./modules/redis"
+
+  name_prefix        = local.name_prefix
+  node_type          = var.redis_node_type
+  subnet_ids         = module.network.private_subnet_ids
+  security_group_ids = [module.network.redis_security_group_id]
+}
+
+module "secrets" {
+  source = "./modules/secrets"
+
+  name_prefix      = local.name_prefix
+  redis_auth_token = module.redis.auth_token
+}
+
+module "iam" {
+  source = "./modules/iam"
+
+  name_prefix   = local.name_prefix
+  s3_bucket_arn = module.s3.bucket_arn
+  secret_arns   = module.secrets.secret_arns
+}
+
+module "observability" {
+  source = "./modules/observability"
+
+  name_prefix        = local.name_prefix
+  log_retention_days = var.log_retention_days
+}

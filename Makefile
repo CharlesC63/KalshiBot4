@@ -57,10 +57,13 @@ dev-down:
 	docker compose -f docker-compose.dev.yml down
 
 infra-plan:
-	cd infra && terraform workspace select staging && terraform plan
+	cd infra && terraform workspace select staging && terraform plan -var-file=staging.tfvars
 
 infra-apply:
-	cd infra && terraform workspace select staging && terraform apply
+	cd infra && terraform workspace select staging && terraform apply -var-file=staging.tfvars
 
 infra-destroy:
-	cd infra && terraform workspace select staging && terraform destroy
+	cd infra && terraform workspace select staging && terraform destroy -var-file=staging.tfvars
+
+infra-validate:
+	cd infra && terraform fmt -recursive -check && terraform init -backend=false && terraform validate

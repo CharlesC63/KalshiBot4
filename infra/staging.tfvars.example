@@ -1,0 +1,7 @@
+# Staging overrides. `terraform apply -var-file=staging.tfvars` after
+# `terraform workspace select staging`.
+
+aws_region         = "us-east-1"
+vpc_cidr           = "10.0.0.0/16"
+redis_node_type    = "cache.t4g.small"
+log_retention_days = 14

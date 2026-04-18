@@ -1,0 +1,41 @@
+variable "aws_region" {
+  description = "AWS region for all resources."
+  type        = string
+  default     = "us-east-1"
+}
+
+variable "project" {
+  description = "Project name prefix for resources (bucket, cluster, roles)."
+  type        = string
+  default     = "kalshibot4"
+}
+
+variable "vpc_cidr" {
+  description = "CIDR block for the KB4 VPC."
+  type        = string
+  default     = "10.0.0.0/16"
+}
+
+variable "availability_zones" {
+  description = "AZs to spread subnets across. Two is enough for staging."
+  type        = list(string)
+  default     = ["us-east-1a", "us-east-1b"]
+}
+
+variable "redis_node_type" {
+  description = "ElastiCache node type. t4g.small is the staging default."
+  type        = string
+  default     = "cache.t4g.small"
+}
+
+variable "s3_bucket_suffix" {
+  description = "Optional suffix to disambiguate buckets across accounts (buckets are global)."
+  type        = string
+  default     = ""
+}
+
+variable "log_retention_days" {
+  description = "CloudWatch log group retention."
+  type        = number
+  default     = 30
+}
