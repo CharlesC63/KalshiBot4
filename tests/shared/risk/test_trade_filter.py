@@ -106,6 +106,19 @@ def test_rejects_expensive_no_side() -> None:
     assert result.rejected_by == "max_cost_per_contract"
 
 
+def test_contract_at_exact_max_cost_passes() -> None:
+    """85c is the inclusive cap; 86c fails. Boundary is `cost > 85`."""
+    result = check(
+        ticker="KXHIGH-26APR16-T75",
+        city="CHI",
+        side="YES",
+        raw_edge=0.20,
+        market_price_yes=0.85,
+        bankroll_cents=100_000,
+    )
+    assert result.passed
+
+
 def test_rejects_min_contracts_unaffordable() -> None:
     result = check(
         ticker="KXHIGH-26APR16-T75",

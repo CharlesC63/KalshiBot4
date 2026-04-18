@@ -117,3 +117,29 @@ def test_size_multiplier_reduce_at_35pct_drawdown() -> None:
 def test_size_multiplier_halt_at_50pct_drawdown() -> None:
     state = _base_state(current_balance_cents=40_000, peak_balance_cents=100_000)
     assert get_size_multiplier(state) == 0.0
+
+
+def test_daily_limit_has_minimum_floor() -> None:
+    """On tiny balances the daily-loss gate floors at 500c; 5% of $1 is only
+    5c and would let a single-fill loss exceed the cap before it fires."""
+    # $5 balance → 5% = 25c → floor applied = 500c. Peak matches balance so
+    # no drawdown gate fires first.
+    state = _base_state(current_balance_cents=500, peak_balance_cents=500, daily_pnl_cents=-400)
+    d = can_trade(state, conviction_score=80)
+    assert d.allowed  # -400c is still above the 500c floor
+
+
+def test_daily_limit_floor_triggers_at_cap() -> None:
+    state = _base_state(current_balance_cents=500, peak_balance_cents=500, daily_pnl_cents=-600)
+    d = can_trade(state, conviction_score=80)
+    assert not d.allowed
+    assert "Daily" in d.reason
+
+
+def test_drawdown_35pct_high_conviction_still_allowed() -> None:
+    """Between caution (20%) and halt (50%), high conviction still trades —
+    the size multiplier (0.5) is what scales the risk down."""
+    state = _base_state(current_balance_cents=65_000, peak_balance_cents=100_000)
+    d = can_trade(state, conviction_score=90)
+    assert d.allowed
+    assert get_size_multiplier(state) == 0.5

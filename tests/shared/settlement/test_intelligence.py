@@ -64,6 +64,17 @@ def test_asos_range_correction_contains_mu() -> None:
     assert 0.2 < p < 0.7
 
 
+def test_asos_rounding_probabilities_differ_meaningfully() -> None:
+    """μ=85 vs μ=83 at threshold 85F must yield materially different P(>=85).
+
+    Protects against accidentally short-circuiting the MC loop (e.g. a past
+    KB3 regression where the RNG seeded once returned the same samples for
+    successive calls)."""
+    near = apply_asos_rounding_correction(85.0, _forecast(mu=85.0, sigma=2.0))
+    below = apply_asos_rounding_correction(85.0, _forecast(mu=83.0, sigma=2.0))
+    assert near - below > 0.10
+
+
 def test_bias_station_override_beats_table() -> None:
     assert get_nws_bias_correction("KDEN", "min", 1) == -6.0
     assert get_nws_bias_correction("KNYC", "min", 1) == HARDCODED_BIAS_TABLE[("min", 1)]

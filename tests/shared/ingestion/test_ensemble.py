@@ -39,9 +39,7 @@ def _hourly_frame(model: str, n_members: int, start: datetime) -> pd.DataFrame:
         for i, t in enumerate(times):
             # Sin-ish daily cycle in Celsius so max != min.
             temp_c = 20.0 + 5.0 * np.sin(i / 24.0 * 2 * np.pi) + 0.1 * m
-            rows.append(
-                {"valid_time": t, "model": model, "member": m, "temp_2m_c": temp_c}
-            )
+            rows.append({"valid_time": t, "model": model, "member": m, "temp_2m_c": temp_c})
     return pd.DataFrame(rows)
 
 
@@ -59,8 +57,8 @@ def test_build_daily_extremes_shapes_and_unit():
     # MultiIndex: (valid_date, model); columns = member
     assert {"valid_date", "model"} <= set(max_df.index.names)
     # Both models present for the day
-    assert ("gfs" in max_df.index.get_level_values("model").unique())
-    assert ("ifs" in max_df.index.get_level_values("model").unique())
+    assert "gfs" in max_df.index.get_level_values("model").unique()
+    assert "ifs" in max_df.index.get_level_values("model").unique()
     # °F conversion: sin peak at +5°C → 25°C → 77°F
     assert max_df.max().max() > 70.0
     # min is a trough near 15°C → 59°F
@@ -86,7 +84,7 @@ def test_compute_grand_ensemble_pdf_concatenates_in_canonical_order():
     max_temps = pd.DataFrame(
         [
             [70.0, 71.0, np.nan],  # gfs → 2 members
-            [72.0, 73.0, 74.0],    # ifs → 3 members
+            [72.0, 73.0, 74.0],  # ifs → 3 members
             [75.0, np.nan, np.nan],  # aifs → 1 member
         ],
         index=index,
@@ -118,9 +116,7 @@ def test_compute_grand_ensemble_pdf_concatenates_in_canonical_order():
 def test_compute_grand_ensemble_pdf_missing_date_returns_nan_safe_pdf():
     target_date = date(2026, 4, 18)
     other_date = date(2026, 4, 19)
-    index = pd.MultiIndex.from_tuples(
-        [(other_date, "gfs")], names=["valid_date", "model"]
-    )
+    index = pd.MultiIndex.from_tuples([(other_date, "gfs")], names=["valid_date", "model"])
     max_temps = pd.DataFrame([[70.0]], index=index, columns=[0])
     ed = EnsembleData(
         raw_df=pd.DataFrame(),

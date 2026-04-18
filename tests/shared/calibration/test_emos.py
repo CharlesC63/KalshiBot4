@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import numpy as np
 import pytest
 
@@ -32,9 +34,7 @@ def test_crps_gaussian_batch_matches_scalar():
     sigmas = np.array([2.0, 3.0, 1.5])
     obs = np.array([72.0, 58.0, 81.0])
     batch = crps_gaussian_batch(mus, sigmas, obs)
-    scalars = np.array(
-        [crps_gaussian(m, s, o) for m, s, o in zip(mus, sigmas, obs, strict=True)]
-    )
+    scalars = np.array([crps_gaussian(m, s, o) for m, s, o in zip(mus, sigmas, obs, strict=True)])
     assert np.allclose(batch, scalars)
 
 
@@ -95,6 +95,23 @@ def test_score_returns_expected_keys_and_finite_values():
     assert abs(out["bias"]) < 1.0
     # All requested thresholds present
     assert set(out["brier_scores"].keys()) == {"32F", "70F", "75F", "80F", "85F", "90F", "95F"}
+
+
+def test_prob_above_monotone_decreasing():
+    """P(X > t) must be non-increasing as t rises; CDF monotonicity guard."""
+    params = EMOSParams(a=0.0, b=1.0, c=1.0, d=1.0)
+    forecast = predict(ensemble_mean=75.0, ensemble_std=3.0, params=params)
+    probs = [forecast.prob_above(t) for t in range(60, 91, 5)]
+    for earlier, later in itertools.pairwise(probs):
+        assert later <= earlier + 1e-12
+
+
+def test_prob_below_monotone_increasing():
+    params = EMOSParams(a=0.0, b=1.0, c=1.0, d=1.0)
+    forecast = predict(ensemble_mean=75.0, ensemble_std=3.0, params=params)
+    probs = [forecast.prob_below(t) for t in range(60, 91, 5)]
+    for earlier, later in itertools.pairwise(probs):
+        assert later + 1e-12 >= earlier
 
 
 def test_score_custom_brier_thresholds():

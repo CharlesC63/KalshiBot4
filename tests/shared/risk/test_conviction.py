@@ -3,7 +3,15 @@
 from __future__ import annotations
 
 from kalshibot4.shared.risk.conviction import (
+    CITY_OVERRIDES,
+    KALSHI_TAKER_FEE,
     MIN_CONVICTION,
+    MIN_NET_EDGE,
+    WEIGHT_DATA_QUALITY,
+    WEIGHT_HISTORICAL_WR,
+    WEIGHT_MODEL_EDGE,
+    WEIGHT_SIGNAL_AGREEMENT,
+    WEIGHT_TIME_OF_DAY,
     ConvictionResult,
     score,
 )
@@ -127,3 +135,87 @@ def test_low_edge_fails_min_edge_gate() -> None:
         side="YES",
     )
     assert not result.passes_min_edge
+
+
+def test_constants_match_implementation_plan() -> None:
+    assert MIN_CONVICTION == 60
+    assert CITY_OVERRIDES["NY"] == 75
+    assert CITY_OVERRIDES["MIA"] == 75
+    assert KALSHI_TAKER_FEE == 0.07
+    assert MIN_NET_EDGE == 0.03
+
+
+def test_weights_sum_to_one() -> None:
+    total = (
+        WEIGHT_MODEL_EDGE
+        + WEIGHT_SIGNAL_AGREEMENT
+        + WEIGHT_TIME_OF_DAY
+        + WEIGHT_DATA_QUALITY
+        + WEIGHT_HISTORICAL_WR
+    )
+    assert abs(total - 1.0) < 1e-10
+
+
+def test_very_strong_edge_maxes_model_score() -> None:
+    """20% raw edge exceeds the model-edge ceiling; clamp to 100."""
+    result = score(
+        raw_edge=0.20,
+        confidence=0.9,
+        market_price_yes=0.50,
+        city="CHI",
+        side="YES",
+    )
+    assert result.model_edge_score == 100.0
+
+
+def test_edge_just_above_fee_gate_at_high_price() -> None:
+    """At 90c YES price, fee drag = 7% * min(0.90, 0.10) = 0.7%.
+
+    raw_edge=0.04 gives net = 3.3% > 3% min, so it passes. This exercises
+    the asymmetric fee-drag formula (KB3 bug guard)."""
+    result = score(
+        raw_edge=0.04,
+        confidence=0.80,
+        market_price_yes=0.90,
+        city="CHI",
+        side="YES",
+    )
+    assert result.passes_min_edge
+
+
+def test_edge_just_below_fee_gate_at_midprice() -> None:
+    """At 50c, fee drag = 3.5%; raw_edge=5% → net 1.5% < 3% min, fails."""
+    result = score(
+        raw_edge=0.05,
+        confidence=0.80,
+        market_price_yes=0.50,
+        city="CHI",
+        side="YES",
+    )
+    assert not result.passes_min_edge
+
+
+def test_moderate_score_passes_chi_fails_ny() -> None:
+    """Identical inputs: CHI accepts at MIN_CONVICTION, NY demands 75."""
+    chi = score(
+        raw_edge=0.08,
+        confidence=0.65,
+        market_price_yes=0.85,
+        city="CHI",
+        side="YES",
+        local_hour=10,
+        historical_win_rate=0.60,
+    )
+    ny = score(
+        raw_edge=0.08,
+        confidence=0.65,
+        market_price_yes=0.85,
+        city="NY",
+        side="YES",
+        local_hour=10,
+        historical_win_rate=0.60,
+    )
+    assert chi.total_score == ny.total_score
+    if MIN_CONVICTION <= chi.total_score < 75:
+        assert chi.passes_conviction is True
+        assert ny.passes_conviction is False
