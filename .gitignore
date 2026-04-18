@@ -54,7 +54,7 @@ Thumbs.db
 .env
 .env.local
 .env.*.local
-secrets/
+/secrets/
 keys/
 *.pem
 *.key
