@@ -47,3 +47,16 @@ module "observability" {
   name_prefix        = local.name_prefix
   log_retention_days = var.log_retention_days
 }
+
+module "ingestion" {
+  source = "./modules/ec2_agent"
+
+  name                      = "ingestion"
+  name_prefix               = local.name_prefix
+  instance_type             = "t3.small"
+  subnet_id                 = module.network.public_subnet_ids[0]
+  security_group_ids        = [module.network.app_security_group_id]
+  iam_instance_profile_name = module.iam.ec2_instance_profile_names["ingestion"]
+  metrics_port              = 9101
+  log_group_name            = module.observability.log_group_names["ingestion"]
+}
