@@ -39,3 +39,9 @@ variable "log_retention_days" {
   type        = number
   default     = 30
 }
+
+variable "prometheus_pushgateway_url" {
+  description = "Prometheus pushgateway URL for Lambda agents (3, 5). Empty until observability module lands a hosted gateway."
+  type        = string
+  default     = ""
+}

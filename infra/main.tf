@@ -142,3 +142,29 @@ module "alpha_miner" {
     # here because the secret value is populated out-of-band (see modules/secrets).
   }
 }
+
+module "decay_monitor" {
+  source = "./modules/lambda_agent"
+
+  name           = "decay_monitor"
+  name_prefix    = local.name_prefix
+  handler        = "kalshibot4.agents.decay_monitor.main.handler"
+  source_dir     = "${path.module}/../src/kalshibot4/agents/decay_monitor"
+  role_arn       = module.iam.agent_role_arns["decay_monitor"]
+  log_group_name = module.observability.log_group_names["decay_monitor"]
+
+  schedule_expression = "rate(1 hour)"
+  timeout             = 120
+  memory_size         = 512
+
+  vpc_config = {
+    subnet_ids         = module.network.private_subnet_ids
+    security_group_ids = [module.network.app_security_group_id]
+  }
+
+  environment_variables = {
+    REDIS_URL              = "redis://${module.redis.primary_endpoint}:${module.redis.port}/0"
+    SLACK_WEBHOOK          = module.secrets.secret_arns["slack_webhook"]
+    PROMETHEUS_PUSHGATEWAY = var.prometheus_pushgateway_url
+  }
+}
