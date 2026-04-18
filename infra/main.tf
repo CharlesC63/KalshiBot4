@@ -61,6 +61,19 @@ module "ingestion" {
   log_group_name            = module.observability.log_group_names["ingestion"]
 }
 
+module "trading" {
+  source = "./modules/ec2_agent"
+
+  name                      = "trading"
+  name_prefix               = local.name_prefix
+  instance_type             = "t3.medium"
+  subnet_id                 = module.network.public_subnet_ids[0]
+  security_group_ids        = [module.network.app_security_group_id]
+  iam_instance_profile_name = module.iam.ec2_instance_profile_names["trading"]
+  metrics_port              = 9102
+  log_group_name            = module.observability.log_group_names["trading"]
+}
+
 module "emos_refit" {
   source = "./modules/lambda_agent"
 
