@@ -67,7 +67,10 @@ class S3Client:
 
     @classmethod
     def from_settings(cls, bucket: str | None = None) -> S3Client:
-        handle = boto3.client("s3", region_name=settings.AWS_REGION)
+        kwargs: dict[str, Any] = {"region_name": settings.AWS_REGION}
+        if settings.S3_ENDPOINT_URL:
+            kwargs["endpoint_url"] = settings.S3_ENDPOINT_URL
+        handle = boto3.client("s3", **kwargs)
         return cls(conn=handle, bucket=bucket or settings.S3_BUCKET)
 
     # ---- Low-level helpers ----

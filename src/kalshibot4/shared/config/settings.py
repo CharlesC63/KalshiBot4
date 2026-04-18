@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     AWS_REGION: str = "us-east-1"
     REDIS_URL: str = "redis://localhost:6379/0"
     S3_BUCKET: str = "kalshibot4-dev"
+    S3_ENDPOINT_URL: str = ""  # set to http://localhost:4566 for localstack dev-up
 
     # --- Observability (NEW in KB4) ---
     PROMETHEUS_PUSHGATEWAY: str = "http://localhost:9091"

@@ -1,0 +1,79 @@
+# KalshiBot 4.0 — local dev dependencies.
+#
+# Brings up just enough to run the shared-lib integration tests and iterate
+# on agent code without touching AWS:
+#
+#   * redis      — same version (7) as the ElastiCache target in Terraform
+#   * localstack — S3-only; exposes an AWS-compatible endpoint on :4566
+#   * s3-init    — one-shot: creates the S3_BUCKET inside localstack
+#
+# Usage:
+#   make dev-up     # bring services up (detached)
+#   make dev-down   # stop + remove containers
+#
+# Agents pick up the localstack endpoint by setting S3_ENDPOINT_URL in .env
+# (see .env.example). Tests that want real containers (vs fakeredis/moto)
+# should read REDIS_URL=redis://localhost:6379/0 and wire S3_ENDPOINT_URL
+# the same way.
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: kalshibot4-redis
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+    volumes:
+      - redis_data:/data
+
+  localstack:
+    image: localstack/localstack:3
+    container_name: kalshibot4-localstack
+    ports:
+      - "4566:4566"
+    environment:
+      SERVICES: s3
+      DEBUG: "0"
+      PERSISTENCE: "0"
+      AWS_DEFAULT_REGION: us-east-1
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - curl -sf http://localhost:4566/_localstack/health | grep -q '"s3"'
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - localstack_data:/var/lib/localstack
+
+  s3-init:
+    image: amazon/aws-cli:2.15.17
+    container_name: kalshibot4-s3-init
+    depends_on:
+      localstack:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
+      S3_BUCKET: ${S3_BUCKET:-kalshibot4-dev}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        aws --endpoint-url=http://localstack:4566 s3api create-bucket \
+          --bucket "$$S3_BUCKET" --region us-east-1 2>/dev/null || true
+        aws --endpoint-url=http://localstack:4566 s3api put-bucket-versioning \
+          --bucket "$$S3_BUCKET" \
+          --versioning-configuration Status=Enabled
+        echo "kalshibot4 bucket '$$S3_BUCKET' ready"
+    restart: "no"
+
+volumes:
+  redis_data:
+  localstack_data:
