@@ -1,0 +1,53 @@
+"""Boot-time reconstruction for Agent 2.
+
+`reconstruct_state(rc)` reads every piece of hot state Agent 2 needs
+before it can safely start processing WS events:
+
+  * `active_tickers` — the set we'll resubscribe the WS to.
+  * `pending_orders`  — order IDs that were mid-flight at shutdown; we
+    leave them alone but log them so we can alert if any are still
+    resting past their close time.
+  * `paused_until` + `daily_pnl` + `consecutive_losses` (via
+    `rebuild_live_risk_state`) — drives whether `can_trade` lets us
+    trade at all until the pause expires.
+
+If nothing is populated (fresh Redis), we fall back to an empty set of
+tickers — the next ingestion cycle will repopulate `active_tickers` via
+market discovery.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+from loguru import logger
+
+from kalshibot4.agents.trading import risk_state_redis as rsr
+from kalshibot4.shared.redis.client import RedisClient
+from kalshibot4.shared.risk.controls import LiveRiskState
+
+
+async def reconstruct_state(rc: RedisClient) -> tuple[set[str], LiveRiskState]:
+    """Return `(tickers_to_resubscribe, live_risk_state)`."""
+    tickers = await asyncio.to_thread(rc.get_active_tickers)
+    pending = await asyncio.to_thread(rsr.get_pending_orders, rc)
+    state = await asyncio.to_thread(rsr.rebuild_live_risk_state, rc)
+
+    logger.info(
+        "startup.reconstruct_state: {} active tickers, {} pending orders, "
+        "balance={}c daily_pnl={}c paused_until={!r}",
+        len(tickers),
+        len(pending),
+        state.current_balance_cents,
+        state.daily_pnl_cents,
+        state.paused_until,
+    )
+
+    if pending:
+        logger.warning(
+            "startup.reconstruct_state: {} pending orders from previous session: {}",
+            len(pending),
+            sorted(pending),
+        )
+
+    return tickers, state

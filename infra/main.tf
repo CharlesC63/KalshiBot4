@@ -47,3 +47,17 @@ module "observability" {
   name_prefix        = local.name_prefix
   log_retention_days = var.log_retention_days
 }
+
+# requires infra/modules/ec2_agent from Agent 1 worktree
+module "trading" {
+  source = "./modules/ec2_agent"
+
+  name_prefix        = local.name_prefix
+  agent_name         = "trading"
+  instance_type      = "t3.medium"
+  subnet_id          = module.network.public_subnet_ids[0]
+  security_group_ids = [module.network.app_security_group_id]
+  instance_profile   = module.iam.ec2_instance_profile_names["trading"]
+  metrics_port       = 9102
+  log_group_name     = module.observability.log_group_names["trading"]
+}
