@@ -12,8 +12,10 @@ Coroutines:
 * `orderbook_snapshot_loop(handler, s3)` — Issue #17: samples
   `WSHandler._latest` every second and appends one parquet row per
   tracked temperature market to
-  `orderbook_snapshots/{date}/{ticker}.parquet` in the orderbook
-  bucket. Never raises; per-market S3 failures are isolated.
+  `orderbook_snapshots/{date}/{ticker}/{HH}.parquet` in the orderbook
+  bucket. Hourly rollup keys (#26) cap each parquet at ~3600 rows so
+  the read-modify-write append stays constant-time. Never raises;
+  per-market S3 failures are isolated.
 
 Every external call goes through `asyncio.to_thread` because
 `RedisClient` and `S3Client` are sync.
