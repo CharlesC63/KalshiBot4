@@ -68,6 +68,28 @@ python scripts/backtest/ci_check.py \
 ```
 Exits non-zero if mean CRPS regresses by more than 1% vs the frozen baseline.
 
+### v1 exit-gate baseline + `compare_to_baseline.py`
+
+The `.github/workflows/nightly.yml` workflow runs `run_backtest.py` +
+`compute_metrics.py` on the committed tiny fixture every morning and
+compares the resulting `metrics.json` to the v1 baseline stored in
+`scripts/backtest/baseline_refs/` (note: **`baseline_refs/`**, not
+`baselines/` — `baselines.py` already owns the latter name).
+
+```bash
+python scripts/backtest/compare_to_baseline.py \
+    --metrics /tmp/backtest_nightly/report/metrics.json \
+    --baseline scripts/backtest/baseline_refs/v1_stage1.json \
+    --tolerance-crps 0.05 \
+    --tolerance-brier 0.02
+```
+
+Exits `1` with a per-metric diff on stderr if any tracked value drifts
+beyond tolerance. Pass `--update` (manual only, never in CI) to rewrite
+the baseline JSON with the current run. See
+`scripts/backtest/baseline_refs/v1_stage1_README.md` for the baseline's
+provenance and tolerance rationale.
+
 ## Output files
 
 | File | Content |

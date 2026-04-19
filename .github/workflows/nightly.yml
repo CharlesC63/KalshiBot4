@@ -1,0 +1,94 @@
+name: nightly
+
+on:
+  schedule:
+    # Daily at 07:17 UTC. Offset minute keeps us off the top-of-hour
+    # contention in GitHub's scheduler.
+    - cron: "17 7 * * *"
+  workflow_dispatch: {}
+
+jobs:
+  nightly-backtest-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install eccodes system libs
+        run: sudo apt-get update && sudo apt-get install -y libeccodes0
+
+      - name: Install package
+        run: pip install -e ".[dev]"
+
+      - name: Run Stage 1 backtest on tiny fixture
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python scripts/backtest/run_backtest.py \
+            --stage 1 \
+            --fold-strategy walk_forward \
+            --station KNYC \
+            --start 2023-06-01 --end 2023-08-29 \
+            --offline \
+            --fixture tests/backtest/fixtures/tiny_backtest.parquet \
+            --output-dir /tmp/backtest_nightly
+
+      - name: Compute metrics
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python scripts/backtest/compute_metrics.py \
+            --input-dir /tmp/backtest_nightly \
+            --output-dir /tmp/backtest_nightly/report
+
+      - name: Compare against v1 baseline
+        id: compare
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          set +e
+          python scripts/backtest/compare_to_baseline.py \
+            --metrics /tmp/backtest_nightly/report/metrics.json \
+            --baseline scripts/backtest/baseline_refs/v1_stage1.json \
+            --tolerance-crps 0.05 \
+            --tolerance-brier 0.02 \
+            2> /tmp/compare_stderr.txt
+          rc=$?
+          echo "compare_rc=$rc" >> "$GITHUB_OUTPUT"
+          cat /tmp/compare_stderr.txt >&2 || true
+          exit $rc
+
+      - name: Job summary on failure
+        if: failure() && steps.compare.outputs.compare_rc != ''
+        run: |
+          {
+            echo "## Nightly backtest regression — FAILED"
+            echo
+            echo "Fresh metrics drifted beyond tolerance vs the v1 baseline."
+            echo
+            echo '```'
+            if [ -f /tmp/compare_stderr.txt ]; then
+              cat /tmp/compare_stderr.txt
+            else
+              echo "(no comparator stderr captured)"
+            fi
+            echo '```'
+            echo
+            echo "Download the \`nightly-backtest-report\` artifact to"
+            echo "inspect the full \`metrics.json\` and HTML report."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload nightly backtest report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-backtest-report
+          path: |
+            /tmp/backtest_nightly/report/metrics.json
+            /tmp/backtest_nightly/report/report.html
+          retention-days: 14
+          if-no-files-found: warn
