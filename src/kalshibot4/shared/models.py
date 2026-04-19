@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Literal, Optional
+from typing import Any, Literal
 
 from scipy.stats import norm  # type: ignore[import-not-found]
 
@@ -231,7 +231,7 @@ SCHEMA_VERSION_V2: str = "2"
 
 @dataclass
 class EMOSParamsV2:
-    """Extended EMOS parameters for v2 calibration (Stages 1–5).
+    """Extended EMOS parameters for v2 calibration (Stages 1-5).
 
     Carries named coefficients, feature spec, optional regime label,
     and distribution family.  A ``to_v1()`` method degrades to classical
@@ -251,7 +251,7 @@ class EMOSParamsV2:
 
     schema_version: str = SCHEMA_VERSION_V2
     # Named coefficient dictionary; keys depend on feature_spec.
-    coefficients: Dict[str, float] = field(default_factory=lambda: {
+    coefficients: dict[str, float] = field(default_factory=lambda: {
         "intercept": 0.0,
         "mu_slope": 1.0,
         "sin_doy": 0.0,
@@ -264,9 +264,9 @@ class EMOSParamsV2:
         "var_cos_doy": 0.0,
     })
     # Ordered list of feature names used to build the covariate matrix.
-    feature_spec: List[str] = field(default_factory=lambda: ["mu_slope", "sigma_sq_ens"])
+    feature_spec: list[str] = field(default_factory=lambda: ["mu_slope", "sigma_sq_ens"])
     # Optional regime label (e.g. "downslope", "marine_layer").
-    regime: Optional[str] = None
+    regime: str | None = None
     # Distribution family: "gaussian" | "skewed_logistic" | "student_t"
     distribution_family: str = "gaussian"
 
@@ -282,7 +282,7 @@ class EMOSParamsV2:
     # ------------------------------------------------------------------ #
 
     @property
-    def a(self) -> float:  # noqa: E704
+    def a(self) -> float:
         """Bias intercept (v1 compat)."""
         return self.coefficients.get("intercept", 0.0)
 
