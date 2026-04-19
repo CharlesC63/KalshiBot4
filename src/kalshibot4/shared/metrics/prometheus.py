@@ -85,6 +85,11 @@ TRADING_WS_RECONNECTS_TOTAL = Counter(
     "kb4_trading_ws_reconnects_total",
     "Kalshi WS reconnect events.",
 )
+orderbook_snapshot_s3_errors = Counter(
+    "kb4_orderbook_snapshot_s3_errors_total",
+    "Orderbook snapshot S3 write failures.",
+    ["reason"],  # reason=write|loop
+)
 
 # ---- Agent 3: EMOS Refitter ----
 

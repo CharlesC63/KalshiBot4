@@ -15,12 +15,15 @@ individual methods in `asyncio.to_thread`.
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 from dataclasses import dataclass
 from typing import Any
 
 import boto3
+import pyarrow as pa
+import pyarrow.parquet as pq
 from botocore.exceptions import ClientError
 
 from kalshibot4.shared.config import settings
@@ -37,6 +40,29 @@ from kalshibot4.shared.models import (
 from . import paths as P
 
 logger = logging.getLogger(__name__)
+
+
+# Canonical schema for the 1Hz orderbook snapshot parquet files written by
+# Agent 2. Every column is required; top-of-book ints use -1 as the
+# "empty side" sentinel to avoid polluting the column with nulls.
+_ORDERBOOK_SNAPSHOT_SCHEMA = pa.schema(
+    [
+        ("timestamp_utc", pa.timestamp("ns", tz="UTC")),
+        ("ticker", pa.string()),
+        ("yes_bids_prices", pa.list_(pa.int32())),
+        ("yes_bids_sizes", pa.list_(pa.int32())),
+        ("yes_asks_prices", pa.list_(pa.int32())),
+        ("yes_asks_sizes", pa.list_(pa.int32())),
+        ("no_bids_prices", pa.list_(pa.int32())),
+        ("no_bids_sizes", pa.list_(pa.int32())),
+        ("no_asks_prices", pa.list_(pa.int32())),
+        ("no_asks_sizes", pa.list_(pa.int32())),
+        ("best_yes_bid", pa.int32()),
+        ("best_yes_ask", pa.int32()),
+        ("best_no_bid", pa.int32()),
+        ("best_no_ask", pa.int32()),
+    ]
+)
 
 
 def _dumps(obj: Any) -> str:
@@ -257,14 +283,56 @@ class S3Client:
                 if payload is None:
                     continue
                 sample = TrainingSample(
-                    **{
-                        k: v
-                        for k, v in payload.items()
-                        if k in TrainingSample.__dataclass_fields__
-                    }
+                    **{k: v for k, v in payload.items() if k in TrainingSample.__dataclass_fields__}
                 )
                 if sample.observation is None:
                     continue
                 out.append(sample)
         out.sort(key=lambda s: s.valid_date)
         return out
+
+    # ---- Orderbook snapshots (Agent 2 1Hz → offline research) ----
+
+    def append_orderbook_snapshot(
+        self,
+        day: str,
+        ticker: str,
+        row: dict[str, Any],
+    ) -> None:
+        """Append one snapshot row to a per-market daily parquet file.
+
+        Implementation is read-modify-write: download the existing object
+        (if any), concatenate the new row, write back. O(N) per write where
+        N = rows-so-far-today. For 1Hz x 86,400s/day x 105 markets the
+        approved design accepts this cost; if it becomes infeasible in
+        production we can switch to an hourly-rollup or buffered writer.
+
+        Path: ``orderbook_snapshots/{day}/{ticker}.parquet``.
+        """
+        key = P.orderbook_snapshot(day, ticker)
+        new_table = pa.Table.from_pylist([row], schema=_ORDERBOOK_SNAPSHOT_SCHEMA)
+
+        existing = self._get_bytes(key)
+        if existing:
+            try:
+                prior = pq.read_table(io.BytesIO(existing))
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.warning(
+                    "append_orderbook_snapshot: failed to read prior %s (%s); "
+                    "overwriting with the new row",
+                    key,
+                    exc,
+                )
+                prior = None
+            if prior is not None:
+                # Promote prior to our canonical schema in case a future
+                # writer ever adds columns; pyarrow raises on mismatch.
+                try:
+                    prior = prior.cast(_ORDERBOOK_SNAPSHOT_SCHEMA)
+                except Exception:
+                    pass
+                new_table = pa.concat_tables([prior, new_table], promote_options="default")
+
+        buf = io.BytesIO()
+        pq.write_table(new_table, buf, compression="snappy")
+        self._put_bytes(key, buf.getvalue(), "application/vnd.apache.parquet")
