@@ -31,6 +31,7 @@ import numpy as np
 from loguru import logger
 from scipy.optimize import minimize
 
+from kalshibot4.shared.calibration.v2._bound_check import warn_on_bound_clip
 from kalshibot4.shared.calibration.v2.covariates import (
     build_mean_design_matrix,
     build_variance_design_matrix,
@@ -194,6 +195,17 @@ def fit_seasonal(
 
     mu_names = feature_names_mean(n_extra_mu)
     var_names = feature_names_variance(n_extra_var)
+
+    # Issue #9: flag any coefficient that saturated at its bound so that
+    # pathological fits (e.g. swapped argument order) are visible in logs.
+    warn_on_bound_clip(
+        values=list(result.x),
+        bounds=bounds,
+        names=mu_names + var_names,
+        station=station,
+        target=target,
+        module="seasonal",
+    )
     coefficients: dict[str, float] = {}
     for name, val in zip(mu_names, beta_opt, strict=False):
         coefficients[name] = float(val)

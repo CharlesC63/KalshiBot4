@@ -26,8 +26,16 @@ from scipy.optimize import minimize
 from scipy.stats import logistic, norm
 from scipy.stats import t as student_t
 
+from kalshibot4.shared.calibration.v2._bound_check import warn_on_bound_clip
 from kalshibot4.shared.calibration.v2.crps_loss import EPSILON
 from kalshibot4.shared.models import EMOSParamsV2
+
+_SKEWED_LOGISTIC_COEF_NAMES = (
+    "intercept", "mu_slope", "log_var_intercept", "log_var_slope", "log_alpha",
+)
+_STUDENT_T_COEF_NAMES = (
+    "intercept", "mu_slope", "log_var_intercept", "log_var_slope", "log_nu",
+)
 
 # Stations for which non-Gaussian is enabled by default.
 NON_GAUSSIAN_STATIONS: list[str] = ["kden", "klax"]
@@ -277,6 +285,14 @@ def _fit_skewed_logistic(
             objective, x0, method="L-BFGS-B", bounds=bounds,
             options={"maxiter": config.max_iter},
         )
+        warn_on_bound_clip(
+            values=list(result.x),
+            bounds=bounds,
+            names=list(_SKEWED_LOGISTIC_COEF_NAMES),
+            station=station,
+            target=target,
+            module="skewed_logistic",
+        )
         a, b, log_c, log_d, log_alpha = result.x
         alpha_val = float(np.exp(log_alpha))
         coefficients = {
@@ -334,6 +350,14 @@ def _fit_student_t(
         result = minimize(
             objective, x0, method="L-BFGS-B", bounds=bounds,
             options={"maxiter": config.max_iter},
+        )
+        warn_on_bound_clip(
+            values=list(result.x),
+            bounds=bounds,
+            names=list(_STUDENT_T_COEF_NAMES),
+            station=station,
+            target=target,
+            module="student_t",
         )
         a, b, log_c, log_d, log_nu = result.x
         coefficients = {
