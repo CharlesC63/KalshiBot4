@@ -108,6 +108,13 @@ EMOS_FIT_LAST_SUCCESS_TIMESTAMP = Gauge(
     "Unix timestamp of the last successful fit per (station, target).",
     ["station", "target"],
 )
+EMOS_STAGE_FALLBACK_TOTAL = Counter(
+    "kb4_emos_stage_fallback_total",
+    "EMOS calibration-stage fallback events (e.g. Stage 2 collapsing to "
+    "Stage 1 when microclimate features are unavailable, or Stage 3 using "
+    "the pooled estimator for an under-sampled regime).",
+    ["station", "target", "from", "to"],
+)
 
 # ---- Agent 4: Alpha Miner ----
 

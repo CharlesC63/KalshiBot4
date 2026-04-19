@@ -29,6 +29,7 @@ def test_metric_names_are_prefixed() -> None:
         "kb4_emos_fit_duration_seconds",
         "kb4_emos_fit_crps",
         "kb4_emos_fit_last_success_timestamp_seconds",
+        "kb4_emos_stage_fallback_total",
         "kb4_alpha_miner_last_run_timestamp_seconds",
         "kb4_alpha_signal_ic",
         "kb4_alpha_live_ic",

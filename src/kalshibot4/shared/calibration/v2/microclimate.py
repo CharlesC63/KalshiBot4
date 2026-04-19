@@ -24,6 +24,7 @@ from loguru import logger
 
 from kalshibot4.shared.calibration.v2.features import build_station_covariates
 from kalshibot4.shared.calibration.v2.seasonal import SeasonalEMOSConfig, fit_seasonal
+from kalshibot4.shared.metrics.prometheus import EMOS_STAGE_FALLBACK_TOTAL
 from kalshibot4.shared.models import EMOSParamsV2
 
 
@@ -73,6 +74,7 @@ def fit_microclimate(
             )
             extra_covariates = None
 
+    fell_back = extra_covariates is None
     if extra_covariates is not None:
         logger.info(
             "Fitting microclimate EMOS for {} with {} extra covariates.",
@@ -81,8 +83,16 @@ def fit_microclimate(
         )
     else:
         logger.info("Fitting seasonal-only EMOS for {} (no microclimate covariates).", station)
+        # Surface the Stage 2 -> Stage 1 fallback as a Prometheus counter
+        # so the provenance breadcrumb is observable in production without
+        # scanning logs. See issue #5.
+        EMOS_STAGE_FALLBACK_TOTAL.labels(
+            station=station,
+            target=target,
+            **{"from": "stage2", "to": "stage1"},
+        ).inc()
 
-    return fit_seasonal(
+    params = fit_seasonal(
         ensemble_mean=ensemble_mean,
         ensemble_std=ensemble_std,
         doy=doy,
@@ -94,6 +104,12 @@ def fit_microclimate(
         extra_mu_features=extra_covariates,
         extra_var_features=None,  # variance equation uses seasonal-only for stability
     )
+    if fell_back:
+        # Record provenance on the returned dataclass so downstream code can
+        # distinguish a Stage-2 fit that used covariates from one that
+        # silently collapsed to seasonal-only.
+        params.fallback_from = "stage2->stage1"
+    return params
 
 
 def predict_microclimate(

@@ -18,6 +18,7 @@ from loguru import logger
 
 from kalshibot4.shared.calibration.v2.microclimate import fit_microclimate
 from kalshibot4.shared.calibration.v2.seasonal import SeasonalEMOSConfig
+from kalshibot4.shared.metrics.prometheus import EMOS_STAGE_FALLBACK_TOTAL
 from kalshibot4.shared.models import EMOSParamsV2
 
 # ---------------------------------------------------------------------------
@@ -189,8 +190,16 @@ def fit_per_regime(
                 "using pooled model.",
                 regime, station, target, n, _MIN_REGIME_SAMPLES,
             )
+            # Surface the Stage 3 -> pooled fallback as a Prometheus counter.
+            # See issue #5.
+            EMOS_STAGE_FALLBACK_TOTAL.labels(
+                station=station,
+                target=target,
+                **{"from": "stage3", "to": "pooled"},
+            ).inc()
             params = pooled
             params.regime = regime
+            params.fallback_from = "stage3->pooled"
             result[regime] = params
             continue
 
@@ -215,8 +224,15 @@ def fit_per_regime(
             logger.warning(
                 "fit_per_regime failed for regime '{}': {}; using pooled.", regime, exc
             )
+            # Per-regime fit raised -> fall back to the pooled estimator.
+            EMOS_STAGE_FALLBACK_TOTAL.labels(
+                station=station,
+                target=target,
+                **{"from": "stage3", "to": "pooled"},
+            ).inc()
             params = pooled
             params.regime = regime
+            params.fallback_from = "stage3->pooled"
 
         result[regime] = params
 
