@@ -27,6 +27,7 @@ import base64
 import json
 
 import numpy as np
+import pandas as pd
 from loguru import logger
 
 from kalshibot4.shared.calibration.v2.covariates import (
@@ -202,6 +203,27 @@ def fit_gbm(
     )
     obs = np.asarray(observations, dtype=np.float64)
 
+    # Resolve feature names from the station's feature-spec module so
+    # LightGBM's sklearn wrapper binds names at fit time AND receives the
+    # same-named DataFrame at predict time. This silences the
+    # "X does not have valid feature names" UserWarning that sklearn emits
+    # when the training DataFrame carried names but the predict matrix did
+    # not. See issue #8.
+    n_extra_mu_cols = extra.shape[1] if extra is not None else 0
+    feature_names = (
+        feature_names_mean(n_extra_mu_cols) + feature_names_variance(0)
+    )
+    if len(feature_names) != X.shape[1]:
+        # Guard: if spec drift ever breaks alignment, fall through without
+        # names rather than crash training.
+        logger.warning(
+            "GBM: feature_names len {} != X cols {} for {}/{}; predicting without names.",
+            len(feature_names), X.shape[1], station, target,
+        )
+        X_named: np.ndarray | pd.DataFrame = X
+    else:
+        X_named = pd.DataFrame(X, columns=feature_names)
+
     try:
         # --- Stage 1: fit μ model ---
         params_lgb = {
@@ -213,15 +235,15 @@ def fit_gbm(
             "verbose": -1,
         }
         mu_model = lgb.LGBMRegressor(**params_lgb)
-        mu_model.fit(X, obs)
+        mu_model.fit(X_named, obs)
 
         # --- Stage 2: fit log(σ) model on residuals ---
-        mu_pred = mu_model.predict(X)
+        mu_pred = mu_model.predict(X_named)
         residuals_sq = (obs - mu_pred) ** 2
         # Target is log(|residual|) + small floor.
         log_resid = np.log(np.maximum(np.sqrt(residuals_sq), 0.1))
         sigma_model = lgb.LGBMRegressor(**params_lgb)
-        sigma_model.fit(X, log_resid)
+        sigma_model.fit(X_named, log_resid)
 
         # Serialise boosters as base64 JSON.
         mu_booster_str = mu_model.booster_.model_to_string()
@@ -231,7 +253,7 @@ def fit_gbm(
         sigma_booster_b64 = base64.b64encode(sigma_booster_str.encode()).decode()
 
         # Compute training CRPS.
-        sigma_pred = np.exp(np.clip(sigma_model.predict(X), -5.0, 5.0))
+        sigma_pred = np.exp(np.clip(sigma_model.predict(X_named), -5.0, 5.0))
         crps_vals = crps_gaussian_batch(mu_pred, sigma_pred, obs)
         crps_score = float(np.mean(crps_vals))
 
@@ -352,8 +374,18 @@ def predict_gbm(
     mu_booster = lgb.Booster(model_str=mu_booster_str)
     sigma_booster = lgb.Booster(model_str=sigma_booster_str)
 
-    mu_cal = float(mu_booster.predict(X)[0])
-    log_sigma = float(sigma_booster.predict(X)[0])
+    # Match the feature names the booster was trained with so LightGBM
+    # doesn't warn about unnamed columns at predict time (issue #8).
+    n_extra_mu_cols = extra.shape[1] if extra is not None else 0
+    feature_names = (
+        feature_names_mean(n_extra_mu_cols) + feature_names_variance(0)
+    )
+    X_named: np.ndarray | pd.DataFrame = X
+    if len(feature_names) == X.shape[1]:
+        X_named = pd.DataFrame(X, columns=feature_names)
+
+    mu_cal = float(mu_booster.predict(X_named)[0])
+    log_sigma = float(sigma_booster.predict(X_named)[0])
     sigma_cal = float(np.exp(np.clip(log_sigma, -5.0, 5.0)))
     sigma_cal = max(float(np.sqrt(EPSILON)), sigma_cal)
 
