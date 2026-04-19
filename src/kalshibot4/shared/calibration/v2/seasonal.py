@@ -277,3 +277,36 @@ def predict_seasonal(
     sigma_cal = float(np.sqrt(max(EPSILON, var_raw)))
 
     return mu_cal, sigma_cal
+
+
+def predict_seasonal_as_forecast(
+    ensemble_mean: float,
+    ensemble_std: float,
+    doy: int,
+    params: EMOSParamsV2,
+    extra_mu_features: np.ndarray | None = None,
+    extra_var_features: np.ndarray | None = None,
+):
+    """CalibratedForecast-returning sibling of :func:`predict_seasonal`.
+
+    Thin wrapper that delegates to :func:`predict_seasonal` for the tuple
+    computation and then wraps the result via the dispatcher's shared
+    ``_make_forecast`` helper so the returned :class:`CalibratedForecast`
+    is schema-identical to what :func:`predict_v2` would emit for
+    Stage-1 (seasonal) params.
+
+    See the package-level docstring in :mod:`kalshibot4.shared.calibration.v2`
+    for the overall predict-API convention.
+    """
+    # Local import avoids a circular import with predict.py.
+    from kalshibot4.shared.calibration.v2.predict import _make_forecast
+
+    mu_cal, sigma_cal = predict_seasonal(
+        ensemble_mean,
+        ensemble_std,
+        doy,
+        params,
+        extra_mu_features=extra_mu_features,
+        extra_var_features=extra_var_features,
+    )
+    return _make_forecast(mu_cal, sigma_cal, ensemble_mean, ensemble_std, params)

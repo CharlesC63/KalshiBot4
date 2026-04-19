@@ -115,7 +115,14 @@ def _make_forecast(
     ensemble_std: float,
     params: EMOSParamsV2,
 ) -> CalibratedForecast:
-    """Construct a CalibratedForecast from v2 params (uses to_v1() for params_used)."""
+    """Construct a CalibratedForecast from v2 params (uses to_v1() for params_used).
+
+    This helper is the single source of truth for wrapping calibrated
+    Gaussian moments into a :class:`CalibratedForecast`. It is used by
+    :func:`predict_v2` and re-used by the ``predict_*_as_forecast`` sibling
+    wrappers in each stage module so that all CalibratedForecast-returning
+    surfaces share an identical schema (sigma floor, field population).
+    """
     sigma_cal = max(sigma_cal, float(np.sqrt(EPSILON)))
     return CalibratedForecast(
         mu_cal=float(mu_cal),

@@ -138,3 +138,29 @@ def predict_microclimate(
         extra_mu_features=extra_covariates,
         extra_var_features=None,
     )
+
+
+def predict_microclimate_as_forecast(
+    ensemble_mean: float,
+    ensemble_std: float,
+    doy: int,
+    params: EMOSParamsV2,
+    feature_data: dict[str, np.ndarray] | None = None,
+):
+    """CalibratedForecast-returning sibling of :func:`predict_microclimate`.
+
+    Thin wrapper that delegates to :func:`predict_microclimate` for the tuple
+    computation and wraps via the dispatcher's shared ``_make_forecast`` so the
+    returned :class:`CalibratedForecast` is schema-identical to what
+    :func:`predict_v2` would emit for Stage-2 (microclimate) params.
+
+    See the package-level docstring in :mod:`kalshibot4.shared.calibration.v2`
+    for the overall predict-API convention.
+    """
+    # Local import avoids a circular import with predict.py.
+    from kalshibot4.shared.calibration.v2.predict import _make_forecast
+
+    mu_cal, sigma_cal = predict_microclimate(
+        ensemble_mean, ensemble_std, doy, params, feature_data=feature_data
+    )
+    return _make_forecast(mu_cal, sigma_cal, ensemble_mean, ensemble_std, params)

@@ -459,3 +459,36 @@ def predict_non_gaussian(
     # Gaussian fallback.
     z = (threshold - mu) / sigma
     return float(1.0 - norm.cdf(z))
+
+
+def predict_non_gaussian_as_forecast(
+    ensemble_mean: float,
+    ensemble_std: float,
+    params: EMOSParamsV2,
+):
+    """CalibratedForecast-returning sibling of :func:`predict_non_gaussian`.
+
+    Unlike the other per-stage siblings, :func:`predict_non_gaussian` returns
+    a scalar threshold-exceedance probability rather than ``(mu, sigma)``.
+    This sibling mirrors exactly what :func:`predict_v2` does on the Stage-5
+    branch: it derives calibrated Gaussian moments from the classical EMOS
+    coefficients (``intercept``, ``mu_slope``, ``var_intercept``, ``var_slope``)
+    and wraps them in a :class:`CalibratedForecast` via the dispatcher's
+    shared ``_make_forecast`` helper. No ``threshold`` argument is taken —
+    downstream callers can use ``fc.prob_above(threshold)`` on the returned
+    object, which for Stage-5 params uses the Gaussian approximation (matching
+    the existing ``CalibratedForecast`` schema).
+
+    See the package-level docstring in :mod:`kalshibot4.shared.calibration.v2`
+    for the overall predict-API convention.
+    """
+    # Local import avoids a circular import with predict.py.
+    from kalshibot4.shared.calibration.v2.predict import _make_forecast
+
+    a = params.coefficients.get("intercept", 0.0)
+    b = params.coefficients.get("mu_slope", 1.0)
+    c = params.coefficients.get("var_intercept", 1.0)
+    d = params.coefficients.get("var_slope", 1.0)
+    mu_cal = a + b * ensemble_mean
+    sigma_cal = float(np.sqrt(max(EPSILON, c + d * ensemble_std ** 2)))
+    return _make_forecast(mu_cal, sigma_cal, ensemble_mean, ensemble_std, params)
