@@ -1,5 +1,12 @@
 # KB4 Backtest Framework
 
+> **Running a full 1-year backfill?** See
+> [`run_full_backfill.md`](./run_full_backfill.md) for the end-to-end,
+> copy-pasteable runbook covering obs → NBM → GEFS → ERA5 → Kalshi →
+> assembly, with expected wall-clock per phase. The GribStream-based
+> NBM/GEFS path (PR #44) means a full 1yr run for 15 stations now fits
+> in a single foreground session.
+
 A walk-forward / cross-validation harness for evaluating KB4 calibration
 stages on held-out historical data.
 

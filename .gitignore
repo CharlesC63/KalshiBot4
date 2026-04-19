@@ -82,6 +82,11 @@ keys/
 
 # Runtime data (should live in Redis/S3, not repo)
 data/
+
+# Full-window backfill outputs (see scripts/backtest/run_full_backfill.md)
+data/backtest/full_1yr/
+data/backtest/full_2yr/
+data/backtest/_checkpoints_*/
 logs/
 *.log
 
