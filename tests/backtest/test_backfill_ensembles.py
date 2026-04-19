@@ -388,3 +388,87 @@ class TestCLI:
     def test_station_table_intact(self):
         assert len(STATION_COORDS) == 15
         assert "KNYC" in STATION_COORDS
+
+
+# ---------------------------------------------------------------------------
+# Host routing (#41 — Pro per-API subdomains)
+# ---------------------------------------------------------------------------
+
+
+class _RecordingSession:
+    """Fake ``requests.Session`` that records the URL of each call and
+    returns an empty hourly payload so ``fetch_station_members`` exits
+    cleanly without touching the network."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def get(self, url: str, params: dict[str, Any], timeout: int):  # noqa: ARG002
+        self.calls.append((url, dict(params)))
+
+        class _Resp:
+            status_code = 200
+
+            def json(self_inner):  # noqa: N805
+                return {"hourly": {}}
+
+        return _Resp()
+
+
+class TestHostRouting:
+    """Verify that ``fetch_station_members`` hits the free host when no key
+    is present and the Pro per-API subdomain when the key is set. No real
+    network I/O is performed — a ``_RecordingSession`` fake is injected.
+    """
+
+    def test_free_host_when_no_key(self, monkeypatch):
+        monkeypatch.delenv("OPEN_METEO_API_KEY", raising=False)
+        sess = _RecordingSession()
+        fetch_station_members(
+            station="KNYC",
+            start="2024-08-01",
+            end="2024-08-02",
+            models=["gfs_seamless"],
+            api_key=None,
+            session=sess,  # type: ignore[arg-type]
+        )
+        assert len(sess.calls) == 1
+        url, params = sess.calls[0]
+        assert url == "https://ensemble-api.open-meteo.com/v1/ensemble"
+        assert "apikey" not in params
+
+    def test_pro_host_when_key_set(self, monkeypatch):
+        monkeypatch.delenv("OPEN_METEO_API_KEY", raising=False)
+        sess = _RecordingSession()
+        fetch_station_members(
+            station="KNYC",
+            start="2024-08-01",
+            end="2024-08-02",
+            models=["gfs_seamless"],
+            api_key="secret-pro-key",
+            session=sess,  # type: ignore[arg-type]
+        )
+        assert len(sess.calls) == 1
+        url, params = sess.calls[0]
+        assert url == "https://customer-ensemble-api.open-meteo.com/v1/ensemble"
+        assert params["apikey"] == "secret-pro-key"
+
+    def test_pro_host_via_env_var(self, monkeypatch):
+        monkeypatch.setenv("OPEN_METEO_API_KEY", "env-pro-key")
+        sess = _RecordingSession()
+        fetch_station_members(
+            station="KNYC",
+            start="2024-08-01",
+            end="2024-08-02",
+            models=["gfs_seamless"],
+            api_key="env-pro-key",  # what backfill_ensembles reads from os.environ
+            session=sess,  # type: ignore[arg-type]
+        )
+        url, _ = sess.calls[0]
+        assert url == "https://customer-ensemble-api.open-meteo.com/v1/ensemble"
+
+    def test_module_level_url_constant_unchanged(self):
+        # Backward-compat: the module-level constant still points at the
+        # free host so existing imports (including this test file) keep
+        # working. The runtime URL is selected dynamically.
+        assert OPEN_METEO_ENSEMBLE_URL == "https://ensemble-api.open-meteo.com/v1/ensemble"

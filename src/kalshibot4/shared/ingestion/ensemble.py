@@ -35,6 +35,7 @@ import pandas as pd
 from loguru import logger
 
 from kalshibot4.shared.config import settings
+from kalshibot4.shared.ingestion.openmeteo_hosts import get_openmeteo_host
 
 
 @dataclass
@@ -135,6 +136,13 @@ def fetch_ensemble(
 
     all_frames = []
 
+    ensemble_url, ensemble_auth = get_openmeteo_host(
+        "ensemble", api_key=settings.OPEN_METEO_API_KEY
+    )
+    forecast_url, forecast_auth = get_openmeteo_host(
+        "forecast", api_key=settings.OPEN_METEO_API_KEY
+    )
+
     # --- GFS Ensemble: 31 members ---
     logger.debug(f"Fetching GFS ensemble for {station_icao}")
     try:
@@ -144,11 +152,9 @@ def fetch_ensemble(
             "hourly": ["temperature_2m", "apparent_temperature"],
             "models": "gfs_seamless",
             "forecast_days": forecast_days,
-            "apikey": settings.OPEN_METEO_API_KEY,
+            **ensemble_auth,
         }
-        gfs_responses = om.weather_api(
-            "https://ensemble-api.open-meteo.com/v1/ensemble", params=gfs_params
-        )
+        gfs_responses = om.weather_api(ensemble_url, params=gfs_params)
         if gfs_responses:
             gfs_data = _parse_ensemble_response(gfs_responses[0], "gfs", 31)
             all_frames.append(gfs_data)
@@ -164,11 +170,9 @@ def fetch_ensemble(
             "hourly": ["temperature_2m"],
             "models": "ecmwf_ifs025",
             "forecast_days": forecast_days,
-            "apikey": settings.OPEN_METEO_API_KEY,
+            **ensemble_auth,
         }
-        ifs_responses = om.weather_api(
-            "https://ensemble-api.open-meteo.com/v1/ensemble", params=ifs_params
-        )
+        ifs_responses = om.weather_api(ensemble_url, params=ifs_params)
         if ifs_responses:
             ifs_data = _parse_ensemble_response(ifs_responses[0], "ifs", 51)
             all_frames.append(ifs_data)
@@ -184,11 +188,9 @@ def fetch_ensemble(
             "hourly": ["temperature_2m"],
             "models": "ecmwf_aifs025",
             "forecast_days": forecast_days,
-            "apikey": settings.OPEN_METEO_API_KEY,
+            **ensemble_auth,
         }
-        aifs_responses = om.weather_api(
-            "https://ensemble-api.open-meteo.com/v1/ensemble", params=aifs_params
-        )
+        aifs_responses = om.weather_api(ensemble_url, params=aifs_params)
         if aifs_responses:
             aifs_data = _parse_ensemble_response(aifs_responses[0], "aifs", 51)
             all_frames.append(aifs_data)
@@ -205,11 +207,9 @@ def fetch_ensemble(
             "hourly": ["temperature_2m"],
             "models": "best_match",
             "forecast_days": min(forecast_days, 2),  # HRRR is short-range
-            "apikey": settings.OPEN_METEO_API_KEY,
+            **forecast_auth,
         }
-        hrrr_responses = om.weather_api(
-            "https://api.open-meteo.com/v1/forecast", params=hrrr_params
-        )
+        hrrr_responses = om.weather_api(forecast_url, params=hrrr_params)
         if hrrr_responses:
             resp = hrrr_responses[0]
             hourly = resp.Hourly()
@@ -242,11 +242,9 @@ def fetch_ensemble(
                 "daily": ["temperature_2m_max", "temperature_2m_min"],
                 "models": nbm_model,
                 "forecast_days": forecast_days,
-                "apikey": settings.OPEN_METEO_API_KEY,
+                **forecast_auth,
             }
-            nbm_responses = om.weather_api(
-                "https://api.open-meteo.com/v1/forecast", params=nbm_params
-            )
+            nbm_responses = om.weather_api(forecast_url, params=nbm_params)
             if nbm_responses:
                 resp = nbm_responses[0]
                 daily = resp.Daily()
