@@ -7,6 +7,19 @@
 #
 # Stations are selected based on Kalshi trading volume and liquidity.
 # The NWS CLI report for each ICAO code is the official settlement source.
+#
+# ─── Optional per-station calibration overrides ──────────────────────────
+# A station entry may carry a ``gbm_calibration`` sub-dict that overrides
+# fields on ``kalshibot4.shared.calibration.v2.gbm.GBMConfig``.  Unknown
+# keys are ignored (forward-compat).  Currently honored keys:
+#
+#   gbm_calibration:
+#     min_samples: <int>   # raise the GBM fit threshold for this station.
+#                          # Default 500 is a safe floor for most stations.
+#                          # KNYC has ~25 years of IEM ASOS history and can
+#                          # support a deeper threshold.  Uncomment below
+#                          # once the deeper-history tuning is evaluated.
+# ─────────────────────────────────────────────────────────────────────────
 
 stations:
   KNYC:
@@ -20,6 +33,8 @@ stations:
     ticker_prefix: "HIGHNY"
     timezone: "America/New_York"
     region: "northeast"
+    # gbm_calibration:
+    #   min_samples: 2000   # ~5.5 yrs of daily max/min; tune after eval.
 
   KMDW:
     city: "Chicago"

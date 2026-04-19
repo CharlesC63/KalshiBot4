@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import base64
 import json
+from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -45,8 +47,104 @@ from kalshibot4.shared.models import EMOSParamsV2
 _MIN_SAMPLES_FACTOR = 5
 # Approximate number of free parameters in the GBM (n_estimators × leaf count).
 _GBM_N_PARAMS_PROXY = 100  # conservative; actual is n_estimators × n_leaves.
+# Default minimum training samples required to fit the GBM.  Matches the
+# legacy product _MIN_SAMPLES_FACTOR * _GBM_N_PARAMS_PROXY = 500.
+DEFAULT_GBM_MIN_SAMPLES: int = _MIN_SAMPLES_FACTOR * _GBM_N_PARAMS_PROXY
 
 _GBM_FALLBACK_REASON_KEY = "_gbm_fallback_reason"
+
+
+@dataclass
+class GBMConfig:
+    """Configuration for :func:`fit_gbm`.
+
+    Attributes:
+        min_samples: Minimum training samples required before attempting a
+            LightGBM fit.  Below this threshold, ``fit_gbm`` falls back to
+            the Stage 2 microclimate EMOS.  Default 500 matches the legacy
+            product ``_MIN_SAMPLES_FACTOR * _GBM_N_PARAMS_PROXY``.  Stations
+            with deeper observation histories (e.g. KNYC, 25 years of ASOS)
+            may override this upward via ``stations.yaml``.
+        n_estimators: Number of boosting rounds.
+        num_leaves: Maximum leaves per tree.
+        learning_rate: LightGBM learning rate.
+    """
+
+    min_samples: int = DEFAULT_GBM_MIN_SAMPLES
+    n_estimators: int = 200
+    num_leaves: int = 31
+    learning_rate: float = 0.05
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.min_samples, int) or isinstance(
+            self.min_samples, bool
+        ):
+            raise TypeError(
+                f"GBMConfig.min_samples must be int, got "
+                f"{type(self.min_samples).__name__}"
+            )
+        if self.min_samples < 1:
+            raise ValueError(
+                f"GBMConfig.min_samples must be >= 1, got {self.min_samples}"
+            )
+        if self.n_estimators < 1:
+            raise ValueError(
+                f"GBMConfig.n_estimators must be >= 1, got {self.n_estimators}"
+            )
+        if self.num_leaves < 2:
+            raise ValueError(
+                f"GBMConfig.num_leaves must be >= 2, got {self.num_leaves}"
+            )
+        if not (0.0 < self.learning_rate <= 1.0):
+            raise ValueError(
+                f"GBMConfig.learning_rate must be in (0, 1], got "
+                f"{self.learning_rate}"
+            )
+
+
+def resolve_gbm_config(
+    station: str = "",
+    base: GBMConfig | None = None,
+    stations_overrides: dict[str, dict[str, Any]] | None = None,
+) -> GBMConfig:
+    """Return a :class:`GBMConfig` with any per-station overrides applied.
+
+    Args:
+        station: ICAO station code; empty string skips lookup.
+        base: Starting config; defaults to ``GBMConfig()``.
+        stations_overrides: Optional station dict (shape returned by
+            :func:`kalshibot4.shared.config.loaders.load_stations`).  If
+            omitted, the registry is loaded lazily via ``load_stations()``.
+
+    Each station entry may carry an optional ``gbm_calibration`` sub-dict
+    whose keys override matching ``GBMConfig`` attributes.  Currently only
+    ``min_samples`` is honored; unknown keys are ignored to keep the YAML
+    forward-compatible.
+    """
+    cfg = base if base is not None else GBMConfig()
+    if not station:
+        return cfg
+    if stations_overrides is None:
+        try:
+            from kalshibot4.shared.config.loaders import load_stations
+            stations_overrides = load_stations()
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning(
+                "resolve_gbm_config: failed to load stations registry: {}",
+                exc,
+            )
+            return cfg
+    entry = stations_overrides.get(station) or {}
+    override = entry.get("gbm_calibration") or {}
+    if not isinstance(override, dict) or not override:
+        return cfg
+    min_samples = override.get("min_samples", cfg.min_samples)
+    return GBMConfig(
+        min_samples=min_samples,
+        n_estimators=cfg.n_estimators,
+        num_leaves=cfg.num_leaves,
+        learning_rate=cfg.learning_rate,
+    )
 
 
 def _try_import_lightgbm():
@@ -138,12 +236,13 @@ def fit_gbm(
     n_estimators: int = 200,
     num_leaves: int = 31,
     learning_rate: float = 0.05,
+    gbm_config: GBMConfig | None = None,
 ) -> EMOSParamsV2:
     """Fit Stage 4 EMOS-GB.
 
     Falls back to Stage 2 microclimate EMOS if:
     - LightGBM is not importable.
-    - n_samples < 5 × _GBM_N_PARAMS_PROXY.
+    - n_samples < :attr:`GBMConfig.min_samples` (default 500).
     - LightGBM training raises an exception.
 
     Args:
@@ -156,16 +255,37 @@ def fit_gbm(
         fitted_date: ISO date string.
         feature_data: Optional microclimate covariates.
         config: Seasonal EMOS config (used for fallback).
-        n_estimators: Number of boosting rounds.
-        num_leaves: Max leaves per tree.
-        learning_rate: LightGBM learning rate.
+        n_estimators: Number of boosting rounds (legacy keyword; overridden by
+            ``gbm_config.n_estimators`` when ``gbm_config`` is supplied).
+        num_leaves: Max leaves per tree (legacy keyword; overridden by
+            ``gbm_config.num_leaves`` when ``gbm_config`` is supplied).
+        learning_rate: LightGBM learning rate (legacy keyword; overridden by
+            ``gbm_config.learning_rate`` when ``gbm_config`` is supplied).
+        gbm_config: Optional :class:`GBMConfig`.  If omitted, a default
+            config is built from the legacy keyword args and then merged
+            with any per-station overrides in ``stations.yaml``.
 
     Returns:
         Fitted :class:`EMOSParamsV2` (GBM or fallback microclimate).
     """
+    # Resolve effective config.  When the caller passes an explicit
+    # GBMConfig we honor it verbatim (and skip the stations.yaml lookup,
+    # so callers can pin behavior in tests).  Otherwise we build a
+    # default-equivalent config from the legacy kwargs and merge the
+    # per-station override if one exists.
+    if gbm_config is None:
+        base_cfg = GBMConfig(
+            n_estimators=n_estimators,
+            num_leaves=num_leaves,
+            learning_rate=learning_rate,
+        )
+        effective_cfg = resolve_gbm_config(station=station, base=base_cfg)
+    else:
+        effective_cfg = gbm_config
+
     lgb = _try_import_lightgbm()
     n = len(observations)
-    min_n = _MIN_SAMPLES_FACTOR * _GBM_N_PARAMS_PROXY
+    min_n = effective_cfg.min_samples
 
     if lgb is None:
         logger.warning("LightGBM not available; falling back to microclimate EMOS.")
@@ -229,9 +349,9 @@ def fit_gbm(
         params_lgb = {
             "objective": "regression",
             "metric": "mae",
-            "n_estimators": n_estimators,
-            "num_leaves": num_leaves,
-            "learning_rate": learning_rate,
+            "n_estimators": effective_cfg.n_estimators,
+            "num_leaves": effective_cfg.num_leaves,
+            "learning_rate": effective_cfg.learning_rate,
             "verbose": -1,
         }
         mu_model = lgb.LGBMRegressor(**params_lgb)
