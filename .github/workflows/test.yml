@@ -6,6 +6,28 @@ on:
   pull_request:
 
 jobs:
+  import-smoke:
+    # Fast check that every module under src/kalshibot4 and scripts/backtest
+    # imports with ONLY the runtime deps declared in pyproject.toml (no [dev]).
+    # Catches undeclared deps before the heavier test job runs. See issue #24.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install eccodes system libs
+        run: sudo apt-get update && sudo apt-get install -y libeccodes0
+
+      - name: Install package (runtime deps only)
+        run: pip install -e .
+
+      - name: Import smoke
+        run: python scripts/ci/import_smoke.py
+
   test:
     runs-on: ubuntu-latest
     services:
