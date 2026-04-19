@@ -1,0 +1,125 @@
+{
+  "cursor": "",
+  "series": [
+    {
+      "additional_prohibitions": [
+        "Persons who are employed by any of the Source Agencies are not permitted to trade on the Contract.",
+        "Persons who hold any material, non-public information on the Underlying are not permitted to trade on the Contract."
+      ],
+      "category": "Climate and Weather",
+      "contract_terms_url": "https://kalshi-public-docs.s3.amazonaws.com/contract_terms/LAXHIGH.pdf",
+      "contract_url": "https://kalshi-public-docs.s3.us-east-1.amazonaws.com/regulatory/product-certifications/LAXHIGH.pdf",
+      "fee_multiplier": 1,
+      "fee_type": "quadratic",
+      "frequency": "daily",
+      "last_updated_ts": "2026-03-16T15:08:19.264459Z",
+      "settlement_sources": [
+        {
+          "name": "NWS Climatological Report",
+          "url": "https://forecast.weather.gov/product.php?site=LOX&product=CLI&issuedby=LAX"
+        }
+      ],
+      "tags": [
+        "Daily temperature"
+      ],
+      "ticker": "KXHIGHLAX",
+      "title": "Highest temperature in Los Angeles"
+    },
+    {
+      "additional_prohibitions": [
+        "Persons who are employed by any of the Source Agencies are not permitted to trade on the Contract.",
+        "Persons who hold any material, non-public information on the Underlying are not permitted to trade on the Contract."
+      ],
+      "category": "Climate and Weather",
+      "contract_terms_url": "https://kalshi-public-docs.s3.amazonaws.com/contract_terms/CHIHIGH.pdf",
+      "contract_url": "https://kalshi-public-docs.s3.us-east-1.amazonaws.com/regulatory/product-certifications/CHIHIGH.pdf",
+      "fee_multiplier": 1,
+      "fee_type": "quadratic",
+      "frequency": "daily",
+      "last_updated_ts": "2026-03-16T15:05:17.080408Z",
+      "settlement_sources": [
+        {
+          "name": "NWS Climatological Report Chicago Midway",
+          "url": "https://forecast.weather.gov/product.php?site=LOT&product=CLI&issuedby=MDW"
+        }
+      ],
+      "tags": [
+        "Daily temperature"
+      ],
+      "ticker": "KXHIGHCHI",
+      "title": "Highest temperature in Chicago"
+    },
+    {
+      "additional_prohibitions": [
+        "Persons who are employed by any of the Source Agencies are not permitted to trade on the Contract.",
+        "Persons who hold any material, non-public information on the Underlying are not permitted to trade on the Contract."
+      ],
+      "category": "Climate and Weather",
+      "contract_terms_url": "https://kalshi-public-docs.s3.amazonaws.com/contract_terms/MIAHIGH.pdf",
+      "contract_url": "https://kalshi-public-docs.s3.us-east-1.amazonaws.com/regulatory/product-certifications/MIAHIGH.pdf",
+      "fee_multiplier": 1,
+      "fee_type": "quadratic",
+      "frequency": "daily",
+      "last_updated_ts": "2026-03-16T15:06:00.438179Z",
+      "settlement_sources": [
+        {
+          "name": "NWS Climatological Report Miami",
+          "url": "https://forecast.weather.gov/product.php?site=MFL&product=CLI&issuedby=MIA"
+        }
+      ],
+      "tags": [
+        "Daily temperature"
+      ],
+      "ticker": "KXHIGHMIA",
+      "title": "Highest temperature in Miami"
+    },
+    {
+      "additional_prohibitions": [
+        "Persons who are employed by any of the Source Agencies are not permitted to trade on the Contract.",
+        "Persons who hold any material, non-public information on the Underlying are not permitted to trade on the Contract."
+      ],
+      "category": "Climate and Weather",
+      "contract_terms_url": "https://kalshi-public-docs.s3.amazonaws.com/contract_terms/DENHIGH.pdf",
+      "contract_url": "https://kalshi-public-docs.s3.us-east-1.amazonaws.com/regulatory/product-certifications/DENHIGH.pdf",
+      "fee_multiplier": 1,
+      "fee_type": "quadratic",
+      "frequency": "daily",
+      "last_updated_ts": "2026-03-16T15:07:41.880506Z",
+      "settlement_sources": [
+        {
+          "name": "NWS Climatological Report",
+          "url": "https://forecast.weather.gov/product.php?site=BOU&product=CLI&issuedby=DEN"
+        }
+      ],
+      "tags": [
+        "Daily temperature"
+      ],
+      "ticker": "KXHIGHDEN",
+      "title": "Highest temperature in Denver"
+    },
+    {
+      "additional_prohibitions": [
+        "Persons who are employed by any of the Source Agencies are not permitted to trade on the Contract.",
+        "Persons who hold any material, non-public information on the Underlying are not permitted to trade on the Contract."
+      ],
+      "category": "Climate and Weather",
+      "contract_terms_url": "https://kalshi-public-docs.s3.amazonaws.com/contract_terms/NHIGH.pdf",
+      "contract_url": "https://kalshi-public-docs.s3.us-east-1.amazonaws.com/regulatory/product-certifications/NHIGH.pdf",
+      "fee_multiplier": 1,
+      "fee_type": "quadratic",
+      "frequency": "daily",
+      "last_updated_ts": "2026-03-16T15:04:55.113254Z",
+      "settlement_sources": [
+        {
+          "name": "NWS Climatological Report",
+          "url": "https://forecast.weather.gov/product.php?site=OKX&product=CLI&issuedby=NYC"
+        }
+      ],
+      "tags": [
+        "Daily temperature"
+      ],
+      "ticker": "KXHIGHNY",
+      "title": "Highest temperature in NYC"
+    }
+  ]
+}

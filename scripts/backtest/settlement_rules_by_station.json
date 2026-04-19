@@ -1,0 +1,167 @@
+{
+  "KNYC": {
+    "series_ticker": "KXHIGHNY",
+    "target": "high",
+    "observation_source": "National Weather Service's Climatological Report (Daily)",
+    "observation_location": "Central Park, New York",
+    "settlement_time_local": "7:00 or 8:00\nAM ET",
+    "timezone": "America/New_York",
+    "rounding": "",
+    "rules_primary_verbatim": "If the highest temperature recorded in Central Park, New York for April 17, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 84°, then the market resolves to Yes.",
+    "rules_secondary_verbatim": "Not all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the highest temperature as reported by the corresponding NWS Climatological Report (Daily) linked in the rules above. Preliminary NWS reporting and measurement methods may be subject to underlying rounding and conversion nuances. Traders should exercise caution when interpreting preliminary NWS data."
+  },
+  "KMDW": {
+    "series_ticker": "KXHIGHCHI",
+    "target": "high",
+    "observation_source": "",
+    "observation_location": "",
+    "settlement_time_local": "7:00 or 8:00\nAM ET",
+    "timezone": "America/New_York",
+    "rounding": "",
+    "rules_primary_verbatim": "If the highest temperature recorded at Chicago Midway, IL for April 17, 2026, is greater than 86° according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "rules_secondary_verbatim": "Not all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the highest temperature as reported by the corresponding NWS Climatological Report (Daily) linked in the rules above. Preliminary NWS reporting and measurement methods may be subject to underlying rounding and conversion nuances. Traders should exercise caution when interpreting preliminary NWS data."
+  },
+  "KPHX": {
+    "series_ticker": "KXHIGHTPHX",
+    "target": "high",
+    "observation_source": "",
+    "observation_location": "",
+    "settlement_time_local": "7:00 or 8:00\nAM ET",
+    "timezone": "America/New_York",
+    "rounding": "",
+    "rules_primary_verbatim": "If the maximum temperature recorded at Phoenix for Apr 17, 2026, is greater than 90° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "rules_secondary_verbatim": "Data for CLIPHX can be found by clicking the following URL: https://www.weather.gov/wrh/climate?wfo=psr, navigating to the \"Observed Weather\" tab, and choosing the location \"Phoenix, AZ\" with Daily Climate Report selected. Please use the latest version of the data for the desired date, keeping in mind that different cities update their reports at different frequencies.\n\nNot all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the maximum/minimum temperature as reported by the corresponding NWS Climatological Report (Daily) linked in the rules above. Preliminary NWS reporting and measurement methods may be subject to underlying rounding and conversion nuances. Traders should exercise caution when interpreting preliminary NWS data."
+  },
+  "KDFW": {
+    "series_ticker": "KXHIGHTDAL",
+    "target": "high",
+    "observation_source": "",
+    "observation_location": "",
+    "settlement_time_local": "7:00 or 8:00\nAM ET",
+    "timezone": "America/New_York",
+    "rounding": "",
+    "rules_primary_verbatim": "If the maximum temperature recorded at Dallas for Apr 17, 2026, is greater than 89° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "rules_secondary_verbatim": "Data for CLIDFW can be found by clicking the following URL: https://www.weather.gov/wrh/Climate?wfo=fwd, navigating to the \"Observed Weather\" tab, and choosing the location \"Dallas/Fort Worth, TX\" with Daily Climate Report selected. Please use the latest version of the data for the desired date, keeping in mind that different cities update their reports at different frequencies.\n\nNot all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the maximum/minimum temperature as reported by the corresponding NWS Climatological Report (Daily) linked in the rules above. Preliminary NWS reporting and measurement methods may be subject to underlying rounding and conversion nuances. Traders should exercise caution when interpreting preliminary NWS data."
+  },
+  "KDEN": {
+    "series_ticker": "KXHIGHDEN",
+    "target": "high",
+    "observation_source": "National Weather Service's Climatological Report (Daily)",
+    "observation_location": "Denver, CO",
+    "settlement_time_local": "7:00 or 8:00\nAM ET",
+    "timezone": "America/New_York",
+    "rounding": "",
+    "rules_primary_verbatim": "If the highest temperature recorded in Denver, CO for April 17, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 57°, then the market resolves to Yes.",
+    "rules_secondary_verbatim": "Not all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the highest temperature as reported by the corresponding NWS Climatological Report (Daily) linked in the rules above. Preliminary NWS reporting and measurement methods may be subject to underlying rounding and conversion nuances. Traders should exercise caution when interpreting preliminary NWS data."
+  },
+  "KATL": {
+    "series_ticker": "KXHIGHTATL",
+    "target": "high",
+    "observation_source": "",
+    "observation_location": "",
+    "settlement_time_local": "7:00 or 8:00\nAM ET",
+    "timezone": "America/New_York",
+    "rounding": "",
+    "rules_primary_verbatim": "If the maximum temperature recorded at Atlanta for Apr 17, 2026, is greater than 93° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "rules_secondary_verbatim": "Data for CLIATL can be found by clicking the following URL: https://www.weather.gov/wrh/climate?wfo=ffc, navigating to the \"Observed Weather\" tab, and choosing the location \"Atlanta, GA\" with Daily Climate Report selected. Please use the latest version of the data for the desired date, keeping in mind that different cities update their reports at different frequencies.\n\nNot all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the maximum/minimum temperature as reported by the corresponding NWS Climatological Report (Daily) linked in the rules above. Preliminary NWS reporting and measurement methods may be subject to underlying rounding and conversion nuances. Traders should exercise caution when interpreting preliminary NWS data."
+  },
+  "KLAX": {
+    "series_ticker": "KXHIGHLAX",
+    "target": "high",
+    "observation_source": "National Weather Service's Climatological Report (Daily)",
+    "observation_location": "Los Angeles Airport, CA",
+    "settlement_time_local": "7:00 or 8:00\nAM ET",
+    "timezone": "America/New_York",
+    "rounding": "",
+    "rules_primary_verbatim": "If the highest temperature recorded in Los Angeles Airport, CA for April 17, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 85°, then the market resolves to Yes.",
+    "rules_secondary_verbatim": "Not all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the highest temperature as reported by the corresponding NWS Climatological Report (Daily) linked in the rules above. Preliminary NWS reporting and measurement methods may be subject to underlying rounding and conversion nuances. Traders should exercise caution when interpreting preliminary NWS data."
+  },
+  "KSFO": {
+    "series_ticker": "KXHIGHTSFO",
+    "target": "high",
+    "observation_source": "",
+    "observation_location": "",
+    "settlement_time_local": "7:00 or 8:00\nAM ET",
+    "timezone": "America/New_York",
+    "rounding": "",
+    "rules_primary_verbatim": "If the maximum temperature recorded at San Francisco for Apr 17, 2026, is greater than 71° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "rules_secondary_verbatim": "Data for CLISFO can be found by clicking the following URL: https://www.weather.gov/wrh/Climate?wfo=mtr, navigating to the \"Observed Weather\" tab, and choosing the location \"San Francisco Airport\" with Daily Climate Report selected. Please use the latest version of the data for the desired date, keeping in mind that different cities update their reports at different frequencies.\n\nNot all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the maximum/minimum temperature as reported by the corresponding NWS Climatological Report (Daily) linked in the rules above. Preliminary NWS reporting and measurement methods may be subject to underlying rounding and conversion nuances. Traders should exercise caution when interpreting preliminary NWS data."
+  },
+  "KMIA": {
+    "series_ticker": "KXHIGHMIA",
+    "target": "high",
+    "observation_source": "National Weather Service's Climatological Report (Daily)",
+    "observation_location": "",
+    "settlement_time_local": "7:00 or 8:00\nAM ET",
+    "timezone": "America/New_York",
+    "rounding": "",
+    "rules_primary_verbatim": "If the highest temperature recorded at Miami International Airport for April 17, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 87°, then the market resolves to Yes.",
+    "rules_secondary_verbatim": "Not all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the highest temperature as reported by the corresponding NWS Climatological Report (Daily) linked in the rules above. Preliminary NWS reporting and measurement methods may be subject to underlying rounding and conversion nuances. Traders should exercise caution when interpreting preliminary NWS data."
+  },
+  "KBOS": {
+    "series_ticker": "KXHIGHTBOS",
+    "target": "high",
+    "observation_source": "",
+    "observation_location": "",
+    "settlement_time_local": "7:00 or 8:00\nAM ET",
+    "timezone": "America/New_York",
+    "rounding": "",
+    "rules_primary_verbatim": "If the maximum temperature recorded at Boston for Apr 17, 2026, is greater than 72° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "rules_secondary_verbatim": "Data for CLIBOS can be found by clicking the following URL: https://www.weather.gov/wrh/climate?wfo=box, navigating to the \"Observed Weather\" tab, and choosing the location \"Boston (Logan Airport), MA\" with Daily Climate Report selected. Please use the latest version of the data for the desired date, keeping in mind that different cities update their reports at different frequencies.\n\nNot all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the maximum/minimum temperature as reported by the corresponding NWS Climatological Report (Daily) linked in the rules above. Preliminary NWS reporting and measurement methods may be subject to underlying rounding and conversion nuances. Traders should exercise caution when interpreting preliminary NWS data."
+  },
+  "KSEA": {
+    "series_ticker": "KXHIGHTSEA",
+    "target": "high",
+    "observation_source": "",
+    "observation_location": "",
+    "settlement_time_local": "7:00 or 8:00\nAM ET",
+    "timezone": "America/New_York",
+    "rounding": "",
+    "rules_primary_verbatim": "If the maximum temperature recorded at Seattle for Apr 17, 2026, is greater than 62° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "rules_secondary_verbatim": "Data for CLISEA can be found by clicking the following URL: https://www.weather.gov/wrh/climate?wfo=sew, navigating to the \"Observed Weather\" tab, and choosing the location \"Seattle-Tacoma, WA\" with Daily Climate Report selected. Please use the latest version of the data for the desired date, keeping in mind that different cities update their reports at different frequencies.\n\nNot all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the maximum/minimum temperature as reported by the corresponding NWS Climatological Report (Daily) linked in the rules above. Preliminary NWS reporting and measurement methods may be subject to underlying rounding and conversion nuances. Traders should exercise caution when interpreting preliminary NWS data."
+  },
+  "KDCA": {
+    "series_ticker": "KXHIGHTDC",
+    "target": "high",
+    "observation_source": "",
+    "observation_location": "",
+    "settlement_time_local": "7:00 or 8:00\nAM ET",
+    "timezone": "America/New_York",
+    "rounding": "",
+    "rules_primary_verbatim": "If the maximum temperature recorded at Washington DC for Apr 17, 2026, is greater than 88° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "rules_secondary_verbatim": "Data for CLIDCA can be found by clicking the following URL: https://www.weather.gov/wrh/Climate?wfo=lwx, navigating to the \"Observed Weather\" tab, and choosing the location \"Washington-National\" with Daily Climate Report selected. Please use the latest version of the data for the desired date, keeping in mind that different cities update their reports at different frequencies.\n\nNot all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the maximum/minimum temperature as reported by the corresponding NWS Climatological Report (Daily) linked in the rules above. Preliminary NWS reporting and measurement methods may be subject to underlying rounding and conversion nuances. Traders should exercise caution when interpreting preliminary NWS data."
+  },
+  "KMSP": {
+    "series_ticker": "KXHIGHTMIN",
+    "target": "high",
+    "observation_source": "",
+    "observation_location": "",
+    "settlement_time_local": "7:00 or 8:00\nAM ET",
+    "timezone": "America/New_York",
+    "rounding": "",
+    "rules_primary_verbatim": "If the maximum temperature recorded at Minneapolis for Apr 17, 2026, is greater than 74° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "rules_secondary_verbatim": "Data for CLIMSP can be found by clicking the following URL: https://www.weather.gov/wrh/climate?wfo=mpx, navigating to the \"Observed Weather\" tab, and choosing the location \"Minneapolis/St Paul, MN\" with Daily Climate Report selected. Please use the latest version of the data for the desired date, keeping in mind that different cities update their reports at different frequencies.\n\nNot all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the maximum/minimum temperature as reported by the corresponding NWS Climatological Report (Daily) linked in the rules above. Preliminary NWS reporting and measurement methods may be subject to underlying rounding and conversion nuances. Traders should exercise caution when interpreting preliminary NWS data."
+  },
+  "KLAS": {
+    "series_ticker": "KXHIGHTLV",
+    "target": "high",
+    "observation_source": "",
+    "observation_location": "",
+    "settlement_time_local": "7:00 or 8:00\nAM ET",
+    "timezone": "America/New_York",
+    "rounding": "",
+    "rules_primary_verbatim": "If the maximum temperature recorded at Las Vegas for Apr 17, 2026, is greater than 75° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "rules_secondary_verbatim": "Data for CLILAS can be found by clicking the following URL: https://www.weather.gov/wrh/climate?wfo=vef, navigating to the \"Observed Weather\" tab, and choosing the location \"Las Vegas, NV\" with Daily Climate Report selected. Please use the latest version of the data for the desired date, keeping in mind that different cities update their reports at different frequencies.\n\nNot all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the maximum/minimum temperature as reported by the corresponding NWS Climatological Report (Daily) linked in the rules above. Preliminary NWS reporting and measurement methods may be subject to underlying rounding and conversion nuances. Traders should exercise caution when interpreting preliminary NWS data."
+  },
+  "KHOU": {
+    "series_ticker": "KXHIGHTHOU",
+    "target": "high",
+    "observation_source": "",
+    "observation_location": "",
+    "settlement_time_local": "",
+    "timezone": "America/New_York",
+    "rounding": "",
+    "rules_primary_verbatim": "If the maximum temperature recorded at Houston for Apr 17, 2026, is greater than 89° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "rules_secondary_verbatim": "Data for CLIHOU can be found by clicking the following URL: https://www.weather.gov/wrh/Climate?wfo=hgx, navigating to the \"Observed Weather\" tab, and choosing the location \"Houston-Hobby, TX\" with Daily Climate Report selected. Please use the latest version of the data for the desired date, keeping in mind that different cities update their reports at different frequencies.\n\nNot all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the maximum/minimum temperature as reported by the corresponding NWS Climatological Report (Daily) linked in the rules above. Preliminary NWS reporting and measurement methods may be subject to underlying rounding and conversion nuances. Traders should exercise caution when interpreting preliminary NWS data."
+  }
+}

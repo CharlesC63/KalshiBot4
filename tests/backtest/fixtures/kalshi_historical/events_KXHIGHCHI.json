@@ -1,0 +1,32 @@
+{
+  "cursor": "",
+  "events": [
+    {
+      "available_on_brokers": true,
+      "category": "Climate and Weather",
+      "collateral_return_type": "MECNET",
+      "event_ticker": "KXHIGHCHI-26APR17",
+      "last_updated_ts": "2026-04-16T09:31:03.787885Z",
+      "mutually_exclusive": true,
+      "series_ticker": "KXHIGHCHI",
+      "strike_date": "2026-04-18T03:59:00Z",
+      "strike_period": "",
+      "sub_title": "On Apr 17, 2026",
+      "title": "Highest temperature in Chicago on Apr 17, 2026?"
+    },
+    {
+      "available_on_brokers": true,
+      "category": "Climate and Weather",
+      "collateral_return_type": "MECNET",
+      "event_ticker": "KXHIGHCHI-26APR16",
+      "last_updated_ts": "2026-04-15T09:31:22.076104Z",
+      "mutually_exclusive": true,
+      "series_ticker": "KXHIGHCHI",
+      "strike_date": "2026-04-17T03:59:00Z",
+      "strike_period": "",
+      "sub_title": "On Apr 16, 2026",
+      "title": "Highest temperature in Chicago on Apr 16, 2026?"
+    }
+  ],
+  "milestones": []
+}

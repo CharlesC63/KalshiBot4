@@ -211,3 +211,81 @@ def kb4_v1_emos_predict(
         mus.append(fc.mu_cal)
         sigmas.append(fc.sigma_cal)
     return np.array(mus), np.array(sigmas)
+
+
+# ---------------------------------------------------------------------------
+# Kalshi-derived climatology (Task D)
+# ---------------------------------------------------------------------------
+
+
+def climatology_from_kalshi(
+    markets_parquet_dir,
+    station: str,
+    target: str = "high",
+):
+    """Per-strike base rates from the Kalshi historical-markets archive.
+
+    Reads the partitioned parquet dataset produced by
+    ``scripts/backtest/backfill_kalshi_historical.py`` and returns, for the
+    requested ``station``/``target`` pair, the fraction of markets at each
+    strike that resolved Yes. Useful as a cheap "what did the house expect"
+    climatology baseline when comparing to calibrated ensemble forecasts.
+
+    Parameters
+    ----------
+    markets_parquet_dir:
+        Root of the partitioned dataset (e.g. ``data/backtest/kalshi_markets``).
+    station:
+        ICAO code (case-insensitive).
+    target:
+        ``"high"`` | ``"low"`` | ``"avg"`` — filters the ``target`` column.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns ``strike`` (float, °F), ``strike_type`` (str), ``n`` (int,
+        number of markets observed), ``yes_rate`` (float, fraction of YES
+        resolutions). Empty DataFrame with those columns if no rows match.
+
+    Notes
+    -----
+    This function is intentionally additive — it does not modify any of the
+    existing baselines (``climatology``, ``kb3_emos``, etc.) and pulls only
+    from the backtest-local parquet dataset.
+    """
+    # Local imports keep the top-level ``baselines`` module light and avoid
+    # pulling ``pandas`` into hot statistical paths that only need numpy.
+    from pathlib import Path as _Path
+
+    import pandas as pd
+
+    root = _Path(markets_parquet_dir)
+    station_dir = root / f"station={station.upper()}"
+    empty = pd.DataFrame(columns=["strike", "strike_type", "n", "yes_rate"])
+    if not station_dir.exists():
+        return empty
+
+    frames: list[pd.DataFrame] = []
+    for parquet in station_dir.rglob("*.parquet"):
+        try:
+            frames.append(pd.read_parquet(parquet))
+        except Exception:  # pragma: no cover - defensive
+            continue
+    if not frames:
+        return empty
+
+    df = pd.concat(frames, ignore_index=True)
+    df = df[df["target"].astype(str).str.lower() == target.lower()]
+    df = df[df["resolution"].isin(["yes", "no"])]
+    if df.empty:
+        return empty
+
+    df["_yes"] = (df["resolution"] == "yes").astype(int)
+    grouped = (
+        df.groupby(["strike", "strike_type"], dropna=False)
+        .agg(n=("_yes", "size"), yes_rate=("_yes", "mean"))
+        .reset_index()
+        .sort_values(["strike_type", "strike"])
+        .reset_index(drop=True)
+    )
+    return grouped
