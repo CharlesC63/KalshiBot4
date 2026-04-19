@@ -299,17 +299,23 @@ class S3Client:
         ticker: str,
         row: dict[str, Any],
     ) -> None:
-        """Append one snapshot row to a per-market daily parquet file.
+        """Append one snapshot row to the hourly rollup parquet for (day, ticker).
 
-        Implementation is read-modify-write: download the existing object
-        (if any), concatenate the new row, write back. O(N) per write where
-        N = rows-so-far-today. For 1Hz x 86,400s/day x 105 markets the
-        approved design accepts this cost; if it becomes infeasible in
-        production we can switch to an hourly-rollup or buffered writer.
+        Implementation is read-modify-write, but now bounded per-key: the
+        key layout is ``orderbook_snapshots/{day}/{ticker}/{HH}.parquet``
+        where ``HH`` is the UTC hour derived from ``row['timestamp_utc']``.
+        At 1Hz each hourly parquet caps at ~3600 rows, keeping the append
+        cost constant regardless of how long the tracker runs. See
+        issue #26 for the latency analysis that motivated this split.
 
-        Path: ``orderbook_snapshots/{day}/{ticker}.parquet``.
+        The row's ``timestamp_utc`` must already be tz-aware UTC; callers
+        in `snapshot_writer.orderbook_snapshot_loop` produce it via
+        ``datetime.now(tz=UTC)``.
         """
-        key = P.orderbook_snapshot(day, ticker)
+        ts = row["timestamp_utc"]
+        # `timestamp_utc` is produced by `datetime.now(tz=UTC)` in the
+        # snapshot loop, so `ts.hour` already reads UTC hour-of-day.
+        key = P.orderbook_snapshot(day, ticker, ts.hour)
         new_table = pa.Table.from_pylist([row], schema=_ORDERBOOK_SNAPSHOT_SCHEMA)
 
         existing = self._get_bytes(key)
@@ -336,3 +342,36 @@ class S3Client:
         buf = io.BytesIO()
         pq.write_table(new_table, buf, compression="snappy")
         self._put_bytes(key, buf.getvalue(), "application/vnd.apache.parquet")
+
+    def read_orderbook_snapshots_for_day(
+        self,
+        day: str,
+        ticker: str,
+    ) -> pa.Table:
+        """Read every hourly rollup for (day, ticker), concatenated in order.
+
+        Returns an empty table conforming to the canonical schema if no
+        hourly keys exist. Hours are enumerated in ascending order so the
+        returned table preserves wall-clock order within a day (rows
+        within each hour are already ordered by append time).
+        """
+        prefix = P.orderbook_snapshot_day_prefix(day, ticker)
+        paginator = self.conn.get_paginator("list_objects_v2")
+        keys: list[str] = []
+        for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+            for item in page.get("Contents", []) or []:
+                key = item["Key"]
+                if key.endswith(".parquet"):
+                    keys.append(key)
+        # Keys sort lexicographically by {HH:02d}.parquet so string sort
+        # == chronological sort within a day.
+        keys.sort()
+        tables: list[pa.Table] = []
+        for key in keys:
+            raw = self._get_bytes(key)
+            if raw is None:
+                continue
+            tables.append(pq.read_table(io.BytesIO(raw)))
+        if not tables:
+            return _ORDERBOOK_SNAPSHOT_SCHEMA.empty_table()
+        return pa.concat_tables(tables, promote_options="default")

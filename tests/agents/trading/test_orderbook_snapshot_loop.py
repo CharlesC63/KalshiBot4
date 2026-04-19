@@ -114,8 +114,9 @@ async def test_loop_samples_and_writes_tracked_markets(s3: S3Client) -> None:
 
     listing = s3.conn.list_objects_v2(Bucket=BUCKET, Prefix="orderbook_snapshots/")
     keys = sorted(obj["Key"] for obj in listing.get("Contents", []))
-    assert any("KXHIGHNY-26APR18-T85.parquet" in k for k in keys)
-    assert any("KXHIGHLAX-26APR18-T90.parquet" in k for k in keys)
+    # New (#26) hourly-rollup layout: orderbook_snapshots/{day}/{ticker}/{HH}.parquet.
+    assert any("/KXHIGHNY-26APR18-T85/" in k and k.endswith(".parquet") for k in keys)
+    assert any("/KXHIGHLAX-26APR18-T90/" in k and k.endswith(".parquet") for k in keys)
 
 
 async def test_loop_skips_non_tracked_markets(s3: S3Client) -> None:
@@ -142,8 +143,9 @@ async def test_loop_skips_non_tracked_markets(s3: S3Client) -> None:
 
     listing = s3.conn.list_objects_v2(Bucket=BUCKET, Prefix="orderbook_snapshots/")
     keys = [obj["Key"] for obj in listing.get("Contents", [])]
-    # Only the T85 market should have a parquet object.
-    assert any("KXHIGHNY-26APR18-T85.parquet" in k for k in keys)
+    # Only the T85 market should have a parquet object (new #26 layout:
+    # orderbook_snapshots/{day}/{ticker}/{HH}.parquet).
+    assert any("/KXHIGHNY-26APR18-T85/" in k and k.endswith(".parquet") for k in keys)
     assert not any("NBAWIN" in k for k in keys)
     assert not any("T82" in k for k in keys)
 

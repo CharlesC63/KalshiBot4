@@ -52,11 +52,26 @@ def training_sample_prefix(station: str, target: str) -> str:
     return f"{TRAINING_SAMPLES_PREFIX}{station}/{target}/"
 
 
-def orderbook_snapshot(day: str, ticker: str) -> str:
-    """Return the S3 key for a per-market daily orderbook parquet.
+def orderbook_snapshot(day: str, ticker: str, hour: int) -> str:
+    """Return the S3 key for one hour of a per-market orderbook parquet.
 
-    Layout: ``orderbook_snapshots/{YYYY-MM-DD}/{market_ticker}.parquet``.
-    One object per (day, ticker); 1Hz samples are appended via
-    read-modify-write by `S3Client.append_orderbook_snapshot`.
+    Layout: ``orderbook_snapshots/{YYYY-MM-DD}/{market_ticker}/{HH}.parquet``.
+    One object per (day, ticker, hour). Splitting by UTC hour caps each
+    parquet at ~3600 rows so the read-modify-write append cost in
+    `S3Client.append_orderbook_snapshot` stays constant regardless of how
+    long the tracker runs in a day. See issue #26.
+
+    `hour` must be an int in ``range(0, 24)``.
     """
-    return f"{ORDERBOOK_SNAPSHOTS_PREFIX}{day}/{ticker}.parquet"
+    if not 0 <= hour <= 23:
+        raise ValueError(f"hour must be in 0..23, got {hour}")
+    return f"{ORDERBOOK_SNAPSHOTS_PREFIX}{day}/{ticker}/{hour:02d}.parquet"
+
+
+def orderbook_snapshot_day_prefix(day: str, ticker: str) -> str:
+    """Return the S3 prefix enumerating every hourly key for (day, ticker).
+
+    Used by readers that want to reconstruct a full day's log across all
+    up-to-24 hourly rollups.
+    """
+    return f"{ORDERBOOK_SNAPSHOTS_PREFIX}{day}/{ticker}/"
