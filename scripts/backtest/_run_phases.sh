@@ -57,11 +57,11 @@ run_phase C "$PY" scripts/backtest/backfill_gribstream_gefs.py \
     --stations $STATIONS_SPACE --start "$START" --end "$END" \
     --output "$OUT/gefs.parquet"
 
-# Phase D — ERA5 via Open-Meteo Pro archive
+# Phase D — ERA5 via Open-Meteo Pro archive (merged #57). --output is a DIRECTORY.
 run_phase D "$PY" scripts/backtest/backfill_era5.py \
     --provider open-meteo-archive \
     --stations "$STATIONS" --start "$START" --end "$END" \
-    --output "$OUT/era5.parquet"
+    --output "$OUT/era5"
 
 # Phase E — Kalshi historical
 run_phase E "$PY" scripts/backtest/backfill_kalshi_historical.py \
