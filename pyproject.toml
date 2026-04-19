@@ -28,8 +28,6 @@ dependencies = [
     "cdsapi>=0.7",
     "cfgrib>=0.9,<1",
     "eccodes>=2.35,<3",
-    "netCDF4>=1.6",
-    "xarray>=2024.1",
     "properscoring>=0.1,<1",
     "schedule>=1.2,<2",
     "loguru>=0.7,<1",
@@ -37,10 +35,16 @@ dependencies = [
     "pyyaml>=6.0,<7",
     "cryptography>=42.0,<44",
     "slack-sdk>=3.27,<4",
-    # GOES-16 marine-layer backfill (scripts/backtest/backfill_goes_marine.py)
-    "xarray>=2024.1",
-    "netCDF4>=1.6",
-    "s3fs>=2024.1",
+    # GOES-16 marine-layer backfill (scripts/backtest/backfill_goes_marine.py).
+    # NOTE: we use boto3 (already in deps) with the UNSIGNED signer for the
+    # public noaa-goes16 bucket — s3fs is intentionally NOT a dep here because
+    # it pulls in aiobotocore which pins narrow botocore ranges that conflict
+    # with the repo's existing boto3/moto/requests graph (pip resolver gives
+    # up with resolution-too-deep). Upper bounds on xarray/netCDF4 keep the
+    # pip resolver fast. xarray/netCDF4 are also used by the ERA5 (#23) and
+    # NBM (#22) backfills; single bounded declaration here serves all three.
+    "xarray>=2024.1,<2026",
+    "netCDF4>=1.6,<2",
 ]
 
 [project.optional-dependencies]
