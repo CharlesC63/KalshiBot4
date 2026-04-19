@@ -37,6 +37,10 @@ dependencies = [
     "pyyaml>=6.0,<7",
     "cryptography>=42.0,<44",
     "slack-sdk>=3.27,<4",
+    # GOES-16 marine-layer backfill (scripts/backtest/backfill_goes_marine.py)
+    "xarray>=2024.1",
+    "netCDF4>=1.6",
+    "s3fs>=2024.1",
 ]
 
 [project.optional-dependencies]
