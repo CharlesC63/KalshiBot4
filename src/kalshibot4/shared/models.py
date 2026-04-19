@@ -277,6 +277,20 @@ class EMOSParamsV2:
     training_n: int = 0
     crps_score: float = float("inf")
 
+    # Provenance breadcrumb: records when the fit collapsed to a lower-stage
+    # fallback so downstream consumers can distinguish "Stage 2 ran with a
+    # full feature spec" from "Stage 2 fell back to Stage 1" without having
+    # to re-derive it from logs. See issue #5.
+    #   None            — no fallback; the stage ran as intended.
+    #   "stage2->stage1" — microclimate EMOS collapsed to seasonal-only
+    #                      because feature_data was missing, the station has
+    #                      no registered feature module, or covariate
+    #                      construction raised.
+    #   "stage3->pooled" — a per-regime fit used the pooled (all-data)
+    #                      microclimate estimator because the regime had
+    #                      too few samples or the per-regime fit raised.
+    fallback_from: Literal["stage2->stage1", "stage3->pooled"] | None = None
+
     # ------------------------------------------------------------------ #
     # Convenience accessors for the classical four parameters              #
     # ------------------------------------------------------------------ #
