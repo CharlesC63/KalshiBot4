@@ -40,7 +40,6 @@ from scripts.backtest.backfill_obs import (  # noqa: E402
     parse_synoptic_hourly,
 )
 
-
 # ---------------------------------------------------------------------------
 # Fake session / response helpers
 # ---------------------------------------------------------------------------
