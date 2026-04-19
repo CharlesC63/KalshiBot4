@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>KB4 Backtest Report</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+         margin: 0; padding: 20px; background: #f8f9fa; color: #212529; }
+  h1 { color: #1a1a2e; margin-bottom: 4px; }
+  h2 { color: #16213e; border-bottom: 2px solid #e9ecef; padding-bottom: 8px; }
+  h3 { color: #0f3460; }
+  .card { background: white; border-radius: 8px; padding: 20px;
+          margin-bottom: 20px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+  table { border-collapse: collapse; width: 100%; font-size: 0.9em; }
+  th, td { border: 1px solid #dee2e6; padding: 8px 12px; text-align: left; }
+  th { background: #e9ecef; font-weight: 600; }
+  tr:nth-child(even) { background: #f8f9fa; }
+  .crps-good { color: #28a745; font-weight: bold; }
+  .crps-ok   { color: #ffc107; font-weight: bold; }
+  .crps-bad  { color: #dc3545; font-weight: bold; }
+  .chart-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+                gap: 16px; }
+  .chart-box { background: white; border-radius: 8px; padding: 12px;
+               box-shadow: 0 1px 4px rgba(0,0,0,0.06); text-align: center; }
+  .chart-box h4 { margin: 0 0 8px; font-size: 0.85em; color: #495057; }
+  img { max-width: 100%; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 4px;
+           font-size: 0.8em; font-weight: 600; }
+  .badge-blue { background: #cfe2ff; color: #084298; }
+  footer { margin-top: 40px; font-size: 0.8em; color: #6c757d; text-align: center; }
+</style>
+</head>
+<body>
+
+<div class="card">
+  <h1>KB4 Backtest Report</h1>
+  <p>Calibration stage evaluation — verification metrics on held-out data.</p>
+</div>
+
+<!-- ------------------------------------------------------------------ -->
+<!-- Overall summary                                                       -->
+<!-- ------------------------------------------------------------------ -->
+<div class="card">
+  <h2>Overall Summary</h2>
+  
+  <table>
+    <thead>
+      <tr><th>Metric</th><th>Value</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Mean CRPS</td>
+          <td class="crps-good">nan</td></tr>
+      <tr><td>Bias (°F)</td>
+          <td>nan</td></tr>
+      <tr><td>MAE (°F)</td>
+          <td>nan</td></tr>
+      <tr><td>Sharpness (mean σ)</td>
+          <td>nan</td></tr>
+      <tr><td>PIT χ² statistic</td>
+          <td>nan</td></tr>
+      <tr><td>PIT χ² p-value</td>
+          <td>nan</td></tr>
+      <tr><td>N samples</td>
+          <td>0</td></tr>
+      
+    </tbody>
+  </table>
+  
+</div>
+
+<!-- ------------------------------------------------------------------ -->
+<!-- CRPSS table (per station/target)                                     -->
+<!-- ------------------------------------------------------------------ -->
+<div class="card">
+  <h2>CRPS by Station and Target</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Station/Target</th>
+        <th>CRPS</th>
+        <th>Bias (°F)</th>
+        <th>MAE</th>
+        <th>Sharpness</th>
+        <th>PIT χ² p</th>
+        <th>N</th>
+      </tr>
+    </thead>
+    <tbody>
+      
+      <tr>
+        <td><strong>KLAX/max</strong></td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+      </tr>
+      
+      <tr>
+        <td><strong>KLAX/min</strong></td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+      </tr>
+      
+      <tr>
+        <td><strong>KNYC/max</strong></td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+      </tr>
+      
+      <tr>
+        <td><strong>KNYC/min</strong></td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+      </tr>
+      
+    </tbody>
+  </table>
+</div>
+
+<!-- ------------------------------------------------------------------ -->
+<!-- Brier scores                                                          -->
+<!-- ------------------------------------------------------------------ -->
+<div class="card">
+  <h2>Brier Scores at Temperature Strikes</h2>
+  
+  <table>
+    <thead>
+      <tr>
+        
+        <th>32F</th>
+        
+        <th>70F</th>
+        
+        <th>75F</th>
+        
+        <th>80F</th>
+        
+        <th>85F</th>
+        
+        <th>90F</th>
+        
+        <th>95F</th>
+        
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        
+        <td>nan</td>
+        
+        <td>nan</td>
+        
+        <td>nan</td>
+        
+        <td>nan</td>
+        
+        <td>nan</td>
+        
+        <td>nan</td>
+        
+        <td>nan</td>
+        
+      </tr>
+    </tbody>
+  </table>
+  
+</div>
+
+<!-- ------------------------------------------------------------------ -->
+<!-- PIT histograms                                                        -->
+<!-- ------------------------------------------------------------------ -->
+<div class="card">
+  <h2>PIT Histograms</h2>
+  <p>A uniform histogram indicates a well-calibrated forecast distribution.</p>
+  <div class="chart-grid">
+    
+    <p>No PIT charts available (matplotlib may not be installed).</p>
+    
+  </div>
+</div>
+
+<!-- ------------------------------------------------------------------ -->
+<!-- Short-lead (0–3h) CRPS vs HF-ASOS truth                              -->
+<!-- ------------------------------------------------------------------ -->
+
+
+<!-- ------------------------------------------------------------------ -->
+<!-- Reliability diagrams                                                  -->
+<!-- ------------------------------------------------------------------ -->
+<div class="card">
+  <h2>Reliability Diagrams (>80°F)</h2>
+  <p>Points on the diagonal indicate perfect reliability.</p>
+  <div class="chart-grid">
+    
+    <p>No reliability charts available.</p>
+    
+  </div>
+</div>
+
+<footer>
+  Generated by KB4 backtest framework.
+  Data sources:
+  <a href="https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py">IEM ASOS</a> |
+  <a href="https://historical-forecast-api.open-meteo.com/v1/forecast">Open-Meteo Historical Forecast API</a> |
+  <a href="https://docs.synopticdata.com/services/time-series">Synoptic HF-ASOS 2-min</a>
+</footer>
+
+</body>
+</html>

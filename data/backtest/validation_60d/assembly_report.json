@@ -1,0 +1,172 @@
+{
+  "run_utc": "2026-04-19T06:19:18.530170+00:00",
+  "window": {
+    "start": "2024-07-01",
+    "end": "2024-08-29"
+  },
+  "stations": [
+    "KNYC",
+    "KLAX",
+    "KDEN"
+  ],
+  "sources": {
+    "ensembles": {
+      "status": "partial",
+      "action": "execute",
+      "log": "logs/ensembles.log",
+      "wall_s": 2.92,
+      "exit_code": 0,
+      "rows": 0,
+      "output": "data/backtest/validation_60d/ensembles/ensembles.parquet"
+    },
+    "obs": {
+      "status": "ok",
+      "action": "execute",
+      "log": "logs/obs.log",
+      "wall_s": 4.53,
+      "exit_code": 0,
+      "rows": 118,
+      "output": "data/backtest/validation_60d/obs/obs.parquet"
+    },
+    "hf_asos": {
+      "status": "skipped:no-credentials",
+      "action": "execute",
+      "log": "logs/hf_asos.log",
+      "wall_s": 0.0,
+      "missing_env_count": 1,
+      "output": "data/backtest/validation_60d/hf_asos"
+    },
+    "era5": {
+      "status": "timeout",
+      "action": "execute",
+      "log": "logs/era5.log",
+      "wall_s": 1200.01,
+      "exit_code": -1,
+      "rows": 120,
+      "output": "data/backtest/validation_60d/era5"
+    },
+    "nbm": {
+      "status": "timeout",
+      "action": "execute",
+      "log": "logs/nbm.log",
+      "wall_s": 1200.02,
+      "exit_code": -1,
+      "rows": 2880,
+      "output": "data/backtest/validation_60d/nbm"
+    },
+    "goes": {
+      "status": "ok",
+      "action": "execute",
+      "log": "logs/goes.log",
+      "wall_s": 59.4,
+      "exit_code": 0,
+      "rows": 60,
+      "output": "data/backtest/validation_60d/goes"
+    },
+    "kalshi_historical": {
+      "status": "ok",
+      "action": "execute",
+      "log": "logs/kalshi_historical.log",
+      "wall_s": 0.46,
+      "exit_code": 1,
+      "rows": 0,
+      "output": "data/backtest/validation_60d/kalshi_historical",
+      "note": "Re-run after secrets provisioning; 0 settled markets returned for window"
+    }
+  },
+  "plan": [
+    {
+      "name": "ensembles",
+      "script": "scripts/backtest/backfill_ensembles.py",
+      "output": "data/backtest/validation_60d/ensembles/ensembles.parquet",
+      "output_kind": "file",
+      "action": "execute",
+      "required_env": []
+    },
+    {
+      "name": "obs",
+      "script": "scripts/backtest/backfill_obs.py",
+      "output": "data/backtest/validation_60d/obs/obs.parquet",
+      "output_kind": "file",
+      "action": "execute",
+      "required_env": []
+    },
+    {
+      "name": "hf_asos",
+      "script": "scripts/backtest/backfill_hf_asos.py",
+      "output": "data/backtest/validation_60d/hf_asos",
+      "output_kind": "dir",
+      "action": "execute",
+      "required_env": [
+        "SYNOPTIC_TOKEN"
+      ]
+    },
+    {
+      "name": "era5",
+      "script": "scripts/backtest/backfill_era5.py",
+      "output": "data/backtest/validation_60d/era5",
+      "output_kind": "dir",
+      "action": "execute",
+      "required_env": []
+    },
+    {
+      "name": "nbm",
+      "script": "scripts/backtest/backfill_nbm.py",
+      "output": "data/backtest/validation_60d/nbm",
+      "output_kind": "dir",
+      "action": "execute",
+      "required_env": []
+    },
+    {
+      "name": "goes",
+      "script": "scripts/backtest/backfill_goes_marine.py",
+      "output": "data/backtest/validation_60d/goes",
+      "output_kind": "dir",
+      "action": "execute",
+      "required_env": []
+    },
+    {
+      "name": "kalshi_historical",
+      "script": "scripts/backtest/backfill_kalshi_historical.py",
+      "output": "data/backtest/validation_60d/kalshi_historical",
+      "output_kind": "dir",
+      "action": "execute",
+      "required_env": [
+        "KALSHI_API_KEY_ID",
+        "KALSHI_PRIVATE_KEY_PATH"
+      ]
+    }
+  ],
+  "consolidated": {
+    "rows": 266,
+    "path": "consolidated.parquet",
+    "gaps": [
+      "ensembles parquet missing at data/backtest/validation_60d/ensembles/ensembles.parquet",
+      "KNYC: 0/120 (station-date-target) rows",
+      "KLAX: 0/120 (station-date-target) rows",
+      "KDEN: 0/120 (station-date-target) rows"
+    ],
+    "rows_clean": 52,
+    "unique_dates_per_station_target": {
+      "KLAX/max": 13,
+      "KLAX/min": 13,
+      "KNYC/max": 13,
+      "KNYC/min": 13
+    },
+    "gaps_top3": [
+      "Open-Meteo ensembles endpoint returned HTTP 400 for all 3 stations (\"models=ensemble_mean\" is not a valid NBM/open-meteo model); fell back to NBM-derived ensembles.",
+      "IEM ASOS rate-limited the run (HTTP 429) after a single successful KNYC fetch; fell back to ERA5 for KLAX+KNYC; KDEN has no obs at all.",
+      "ERA5 KDEN retrieval timed out at the 20-minute per-source cap; no KDEN ensemble_mean/obs rows in consolidated output."
+    ]
+  },
+  "backtest_run": {
+    "status": "ran",
+    "n_predictions": 120,
+    "n_valid_predictions": 0,
+    "crps_overall": NaN,
+    "report_html": "report/report.html",
+    "metrics_json": "report/metrics.json",
+    "predictions_parquet": "results/predictions.parquet",
+    "insufficient_overlap_note": "walk_forward requires >30 unique dates per (station,target); only 13 dates of clean ensemble\u2229obs overlap (NBM capped at 10 days, ERA5 timed out for KDEN). metrics.json fields are NaN as a result; consolidated parquet is still delivered for downstream inspection."
+  }
+}

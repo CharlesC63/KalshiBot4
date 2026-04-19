@@ -1,0 +1,22 @@
+# era5
+# argv: /usr/local/bin/python scripts/backtest/backfill_era5.py --stations KNYC,KLAX,KDEN --start 2024-07-01 --end 2024-08-29 --output data/backtest/validation_60d/era5
+
+2026-04-19 05:38:19.806 | INFO     | __main__:fetch_station_year:413 - CDS retrieve KNYC 2024 (attempt 1/5)
+2026-04-19 05:38:20,527 INFO [2025-12-11T00:00:00] Please note that a dedicated catalogue entry for this dataset, post-processed and stored in Analysis Ready Cloud Optimized (ARCO) format (Zarr), is available for optimised time-series retrievals (i.e. for retrieving data from selected variables for a single point over an extended period of time in an efficient way). You can discover it [here](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-single-levels-timeseries?tab=overview)
+2026-04-19 05:38:20,527 INFO Request ID is 9743bb95-9f15-4334-ac0f-a2d5c780332a
+2026-04-19 05:38:20,720 INFO status has been updated to accepted
+2026-04-19 05:38:34,840 INFO status has been updated to running
+2026-04-19 05:46:43,734 INFO status has been updated to successful
+dc1ab200bc75f5d3314564ac77eb9175.nc:   0%|          | 0.00/655k [00:00<?, ?B/s]dc1ab200bc75f5d3314564ac77eb9175.nc: 100%|██████████| 655k/655k [00:01<00:00, 416kB/s]                                                                                      2026-04-19 05:46:46.590 | INFO     | __main__:backfill_era5:573 - KNYC 2024: 60 days, 2 files, 507.72s
+2026-04-19 05:46:52.411 | INFO     | __main__:fetch_station_year:413 - CDS retrieve KLAX 2024 (attempt 1/5)
+2026-04-19 05:46:53,022 INFO [2025-12-11T00:00:00] Please note that a dedicated catalogue entry for this dataset, post-processed and stored in Analysis Ready Cloud Optimized (ARCO) format (Zarr), is available for optimised time-series retrievals (i.e. for retrieving data from selected variables for a single point over an extended period of time in an efficient way). You can discover it [here](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-single-levels-timeseries?tab=overview)
+2026-04-19 05:46:53,022 INFO Request ID is eb45cf3b-b2dd-4804-be4c-eea212641dd2
+2026-04-19 05:46:53,192 INFO status has been updated to accepted
+2026-04-19 05:47:07,544 INFO status has been updated to running
+2026-04-19 05:55:16,160 INFO status has been updated to successful
+cbc1e8865c2d1430946a65dd754631cf.nc:   0%|          | 0.00/654k [00:00<?, ?B/s]cbc1e8865c2d1430946a65dd754631cf.nc: 100%|██████████| 654k/654k [00:01<00:00, 393kB/s]                                                                                      2026-04-19 05:55:18.952 | INFO     | __main__:backfill_era5:573 - KLAX 2024: 60 days, 2 files, 507.36s
+2026-04-19 05:55:24.760 | INFO     | __main__:fetch_station_year:413 - CDS retrieve KDEN 2024 (attempt 1/5)
+2026-04-19 05:55:25,896 INFO [2025-12-11T00:00:00] Please note that a dedicated catalogue entry for this dataset, post-processed and stored in Analysis Ready Cloud Optimized (ARCO) format (Zarr), is available for optimised time-series retrievals (i.e. for retrieving data from selected variables for a single point over an extended period of time in an efficient way). You can discover it [here](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-single-levels-timeseries?tab=overview)
+2026-04-19 05:55:25,896 INFO Request ID is 33a8e353-e547-48f9-8781-7b9faa7941a3
+2026-04-19 05:55:26,090 INFO status has been updated to accepted
+2026-04-19 05:55:34,943 INFO status has been updated to running

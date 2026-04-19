@@ -1,0 +1,19 @@
+# kalshi_historical
+# argv: /usr/local/bin/python scripts/backtest/backfill_kalshi_historical.py --stations KNYC,KLAX,KDEN --start 2024-07-01 --end 2024-08-29 --out data/backtest/validation_60d/kalshi_historical
+
+Traceback (most recent call last):
+  File "/tmp/kb4-exitgate-data/scripts/backtest/backfill_kalshi_historical.py", line 893, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/tmp/kb4-exitgate-data/scripts/backtest/backfill_kalshi_historical.py", line 876, in main
+    summary = backfill_kalshi_historical(
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/kb4-exitgate-data/scripts/backtest/backfill_kalshi_historical.py", line 708, in backfill_kalshi_historical
+    signer = signer_from_env(env=dict(os.environ), repo_root=repo_root)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/kb4-exitgate-data/scripts/backtest/_kalshi_auth.py", line 181, in signer_from_env
+    key = load_private_key(pem_path)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/kb4-exitgate-data/scripts/backtest/_kalshi_auth.py", line 61, in load_private_key
+    raise KalshiAuthError(f"Private key not found at {path}")
+scripts.backtest._kalshi_auth.KalshiAuthError: Private key not found at /tmp/kb4-exitgate-data/secrets/kalshi_private_key.pem
