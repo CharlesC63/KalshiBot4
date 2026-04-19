@@ -46,6 +46,7 @@ dev = [
     "fakeredis>=2.23,<3",
     "moto[s3,secretsmanager]>=5.0,<6",
     "respx>=0.21,<1",
+    "pyarrow>=15.0",  # parquet engine for backtest fixtures + v2 integration tests
 ]
 
 [project.scripts]
