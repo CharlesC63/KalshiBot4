@@ -48,7 +48,7 @@ def run_stage_1(
     train_idx: np.ndarray,
     test_idx: np.ndarray,
     df: pd.DataFrame,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, str]:
     """Fit Stage 1 Seasonal EMOS on train, predict on test."""
     from kalshibot4.shared.calibration.v2.seasonal import fit_seasonal, predict_seasonal
 
@@ -77,14 +77,15 @@ def run_stage_1(
         mu, sigma = predict_seasonal(float(mu_e), float(sig_e), int(doy_i), params)
         mus.append(mu)
         sigmas.append(sigma)
-    return np.array(mus), np.array(sigmas)
+    family = getattr(params, "distribution_family", "gaussian") or "gaussian"
+    return np.array(mus), np.array(sigmas), family
 
 
 def run_stage_2(
     train_idx: np.ndarray,
     test_idx: np.ndarray,
     df: pd.DataFrame,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, str]:
     """Fit Stage 2 Microclimate EMOS (falls back to seasonal for non-overlap stations)."""
     from kalshibot4.shared.calibration.v2.microclimate import (
         fit_microclimate,
@@ -118,7 +119,8 @@ def run_stage_2(
         mu, sigma = predict_microclimate(float(mu_e), float(sig_e), int(doy_i), params)
         mus.append(mu)
         sigmas.append(sigma)
-    return np.array(mus), np.array(sigmas)
+    family = getattr(params, "distribution_family", "gaussian") or "gaussian"
+    return np.array(mus), np.array(sigmas), family
 
 
 def run_stage_n(
@@ -126,7 +128,7 @@ def run_stage_n(
     train_idx: np.ndarray,
     test_idx: np.ndarray,
     df: pd.DataFrame,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, str]:
     """Dispatch to the correct stage runner."""
     if stage == 1:
         return run_stage_1(train_idx, test_idx, df)
@@ -183,7 +185,7 @@ def run_backtest(config: BacktestConfig) -> None:
 
             for fold_i, (train_idx, test_idx) in enumerate(folds):
                 try:
-                    mus, sigmas = run_stage_n(config.stage, train_idx, test_idx, df)
+                    mus, sigmas, family = run_stage_n(config.stage, train_idx, test_idx, df)
                 except Exception as exc:
                     logger.warning("Stage {} failed for fold {}: {}", config.stage, fold_i, exc)
                     continue
@@ -204,6 +206,7 @@ def run_backtest(config: BacktestConfig) -> None:
                         "sigma_cal": float(sigmas[i]) if i < len(sigmas) else float("nan"),
                         "obs": float(obs[i]) if i < len(obs) else float("nan"),
                         "crps": float(crps_vals[i]) if i < len(crps_vals) else float("nan"),
+                        "distribution_family": family,
                     })
 
     if all_results:

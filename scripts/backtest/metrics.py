@@ -331,12 +331,30 @@ def mae(mus: np.ndarray, observations: np.ndarray) -> float:
     )))
 
 
+def _crps_by_family_array(mus, sigmas, obs, families):
+    """Per-row CRPS, grouped by family string (default alpha=1.0, nu=10.0)."""
+    out = np.empty(len(obs), dtype=np.float64)
+    fam_arr = np.asarray(families)
+    for fam in np.unique(fam_arr):
+        m = fam_arr == fam
+        if fam == "skewed_logistic":
+            from kalshibot4.shared.calibration.v2.distributions import SkewedLogistic
+            out[m] = SkewedLogistic.crps(mus[m], sigmas[m], np.ones(int(m.sum())), obs[m])
+        elif fam == "student_t":
+            from kalshibot4.shared.calibration.v2.distributions import TruncatedStudentT
+            out[m] = TruncatedStudentT.crps(mus[m], sigmas[m], np.full(int(m.sum()), 10.0), obs[m])
+        else:
+            out[m] = crps_gaussian_batch(mus[m], sigmas[m], obs[m])
+    return out
+
+
 def compute_all_metrics(
     mus: np.ndarray,
     sigmas: np.ndarray,
     observations: np.ndarray,
     baseline_crps: np.ndarray | None = None,
     thresholds: list[int] = (32, 70, 75, 80, 85, 90, 95),
+    distribution_families: np.ndarray | None = None,
 ) -> dict:
     """Compute all standard metrics and return as a flat dict.
 
@@ -346,11 +364,22 @@ def compute_all_metrics(
         observations: Observations, shape (N,).
         baseline_crps: Optional baseline CRPS for computing CRPSS.
         thresholds: Brier score thresholds.
+        distribution_families: Optional per-row family labels. When None
+            (or all-gaussian), CRPS is the bit-identical closed-form
+            Gaussian path; otherwise dispatched per-family.
 
     Returns:
         Dict with all metrics.
     """
-    crps_vals = crps_gaussian_batch(mus, sigmas, observations)
+    if distribution_families is None:
+        crps_vals = crps_gaussian_batch(mus, sigmas, observations)
+    else:
+        crps_vals = _crps_by_family_array(
+            np.asarray(mus, dtype=np.float64),
+            np.asarray(sigmas, dtype=np.float64),
+            np.asarray(observations, dtype=np.float64),
+            np.asarray(distribution_families),
+        )
     pit = pit_values(mus, sigmas, observations)
     chi2_stat, chi2_p = pit_chi_squared(pit)
     brier = brier_score(mus, sigmas, observations, list(thresholds))
