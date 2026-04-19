@@ -24,8 +24,14 @@ Gneiting & Raftery (2007) "Strictly Proper Scoring Rules, Prediction,
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
+from loguru import logger
 from scipy.stats import chi2, norm
+
+if TYPE_CHECKING:
+    from kalshibot4.shared.models import EMOSParamsV2
 
 # ---------------------------------------------------------------------------
 # CRPS — Gaussian
@@ -56,6 +62,65 @@ def crps_gaussian_batch(
     return sigmas * (
         z * (2.0 * norm.cdf(z) - 1.0) + 2.0 * norm.pdf(z) - 1.0 / np.sqrt(np.pi)
     )
+
+
+def crps_by_family(
+    params: EMOSParamsV2,
+    mus: np.ndarray,
+    sigmas: np.ndarray,
+    observations: np.ndarray,
+    n_mc: int = 10_000,
+) -> np.ndarray:
+    """Dispatch CRPS computation on ``params.distribution_family``.
+
+    For ``gaussian`` (default), this returns the exact closed-form CRPS
+    from :func:`crps_gaussian_batch` — bit-identical to the pre-existing
+    Gaussian path. For ``skewed_logistic`` and ``student_t`` (Stage 5), it
+    delegates to the Monte-Carlo implementations in
+    :mod:`kalshibot4.shared.calibration.v2.distributions`, using the shape
+    parameters stored in ``params.coefficients`` (``alpha`` or ``nu``).
+
+    Args:
+        params: Fitted :class:`EMOSParamsV2`. Its ``distribution_family``
+            and ``coefficients`` determine which backend is used.
+        mus: Calibrated location parameters, shape (N,).
+        sigmas: Calibrated scale parameters, shape (N,).
+        observations: Verifying observations, shape (N,).
+        n_mc: Monte-Carlo sample size for non-Gaussian families.
+
+    Returns:
+        Per-sample CRPS, shape (N,).
+    """
+    mus = np.asarray(mus, dtype=np.float64)
+    sigmas = np.asarray(sigmas, dtype=np.float64)
+    obs = np.asarray(observations, dtype=np.float64)
+
+    family = getattr(params, "distribution_family", "gaussian") or "gaussian"
+
+    if family == "gaussian":
+        return crps_gaussian_batch(mus, sigmas, obs)
+
+    # Import here to avoid a circular dependency with distributions.py.
+    from kalshibot4.shared.calibration.v2.distributions import (
+        SkewedLogistic,
+        TruncatedStudentT,
+    )
+
+    if family == "skewed_logistic":
+        alpha_val = float(params.coefficients.get("alpha", 1.0))
+        alpha_arr = np.full(len(obs), max(alpha_val, 1e-6), dtype=np.float64)
+        return SkewedLogistic.crps(mus, sigmas, alpha_arr, obs, n_mc=n_mc)
+
+    if family == "student_t":
+        nu_val = float(params.coefficients.get("nu", 10.0))
+        nu_arr = np.full(len(obs), max(nu_val, 2.0), dtype=np.float64)
+        return TruncatedStudentT.crps(mus, sigmas, nu_arr, obs, n_mc=n_mc)
+
+    logger.warning(
+        "crps_by_family: unknown distribution_family={!r}; falling back to Gaussian.",
+        family,
+    )
+    return crps_gaussian_batch(mus, sigmas, obs)
 
 
 def crps_sample_batch(
