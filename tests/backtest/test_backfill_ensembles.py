@@ -403,13 +403,13 @@ class _RecordingSession:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    def get(self, url: str, params: dict[str, Any], timeout: int):  # noqa: ARG002
+    def get(self, url: str, params: dict[str, Any], timeout: int):
         self.calls.append((url, dict(params)))
 
         class _Resp:
             status_code = 200
 
-            def json(self_inner):  # noqa: N805
+            def json(self_inner):
                 return {"hourly": {}}
 
         return _Resp()

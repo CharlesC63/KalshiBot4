@@ -115,4 +115,4 @@ def get_openmeteo_host(
     return _FREE_HOSTS[api], {}
 
 
-__all__ = ["OpenMeteoApi", "SUPPORTED_APIS", "get_openmeteo_host"]
+__all__ = ["SUPPORTED_APIS", "OpenMeteoApi", "get_openmeteo_host"]
