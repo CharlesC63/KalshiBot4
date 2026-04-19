@@ -16,7 +16,6 @@ All tests are offline (S3 + HTTPS mocked).
 
 from __future__ import annotations
 
-import io
 import pathlib
 import sys
 from datetime import date
@@ -34,7 +33,6 @@ from scripts.backtest.backfill_obs import (  # noqa: E402
     ISDProvider,
     _parse_isd_tmp_field,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
