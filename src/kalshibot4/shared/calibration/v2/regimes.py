@@ -262,3 +262,49 @@ def predict_per_regime(
         feature_data=feature_data,
     )
     return mu_cal, sigma_cal, regime or "_pooled"
+
+
+def predict_per_regime_as_forecast(
+    ensemble_mean: float,
+    ensemble_std: float,
+    doy: int,
+    synoptic_state: dict,
+    params_by_regime: dict[str, EMOSParamsV2],
+    station: str,
+    feature_data: dict[str, np.ndarray] | None = None,
+):
+    """CalibratedForecast-returning sibling of :func:`predict_per_regime`.
+
+    Thin wrapper that delegates to :func:`predict_per_regime` for the tuple
+    computation and wraps the calibrated ``(mu, sigma)`` pair via the
+    dispatcher's shared ``_make_forecast`` helper. The regime label returned
+    by the tuple form is discarded to keep the signature in line with the
+    dispatcher's :class:`CalibratedForecast`-only output; callers that need
+    the regime label should continue to use :func:`predict_per_regime`.
+
+    See the package-level docstring in :mod:`kalshibot4.shared.calibration.v2`
+    for the overall predict-API convention.
+    """
+    # Local import avoids a circular import with predict.py.
+    from kalshibot4.shared.calibration.v2.predict import _make_forecast
+
+    mu_cal, sigma_cal, _regime = predict_per_regime(
+        ensemble_mean=ensemble_mean,
+        ensemble_std=ensemble_std,
+        doy=doy,
+        synoptic_state=synoptic_state,
+        params_by_regime=params_by_regime,
+        station=station,
+        feature_data=feature_data,
+    )
+    # Resolve the actually-used params so CalibratedForecast.station and
+    # params_used match what predict_v2 would produce for this regime dispatch.
+    from kalshibot4.shared.calibration.v2.regimes import detect_regime
+
+    regime = detect_regime(station, synoptic_state)
+    params_used = params_by_regime.get(
+        regime or "_pooled", params_by_regime["_pooled"]
+    )
+    return _make_forecast(
+        mu_cal, sigma_cal, ensemble_mean, ensemble_std, params_used
+    )
