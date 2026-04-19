@@ -111,8 +111,8 @@ def compute_metrics_from_df(df: pd.DataFrame) -> dict:
     mus = valid["mu_cal"].values
     sigmas = valid["sigma_cal"].values
     obs = valid["obs"].values
-
-    metrics = compute_all_metrics(mus, sigmas, obs)
+    fams = valid["distribution_family"].values if "distribution_family" in valid.columns else None
+    metrics = compute_all_metrics(mus, sigmas, obs, distribution_families=fams)
 
     pit = pit_values(mus, sigmas, obs)
     metrics["pit_histogram_b64"] = _plot_pit_histogram(pit)
@@ -132,6 +132,7 @@ def compute_metrics_all(input_dir: Path, output_dir: Path) -> dict:
     all_metrics: dict = {"by_station_target": {}, "overall": {}}
 
     all_mus, all_sigmas, all_obs = [], [], []
+    all_families: list = []
 
     for station in df["station"].unique():
         for target in df["target"].unique():
@@ -151,6 +152,8 @@ def compute_metrics_all(input_dir: Path, output_dir: Path) -> dict:
             all_mus.append(valid["mu_cal"].values)
             all_sigmas.append(valid["sigma_cal"].values)
             all_obs.append(valid["obs"].values)
+            if "distribution_family" in valid.columns:
+                all_families.append(valid["distribution_family"].values)
 
             logger.info("{}: CRPS={:.4f}", key, m_clean.get("crps", float("nan")))
 
@@ -158,7 +161,10 @@ def compute_metrics_all(input_dir: Path, output_dir: Path) -> dict:
         mus_all = np.concatenate(all_mus)
         sigmas_all = np.concatenate(all_sigmas)
         obs_all = np.concatenate(all_obs)
-        overall = compute_all_metrics(mus_all, sigmas_all, obs_all)
+        fams_all = np.concatenate(all_families) if all_families else None
+        overall = compute_all_metrics(
+            mus_all, sigmas_all, obs_all, distribution_families=fams_all
+        )
         m_clean_overall = {k: v for k, v in overall.items() if not k.endswith("_b64")}
         all_metrics["overall"] = m_clean_overall
         logger.info("Overall CRPS: {:.4f}", m_clean_overall.get("crps", float("nan")))
