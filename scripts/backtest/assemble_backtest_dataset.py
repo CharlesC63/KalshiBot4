@@ -29,6 +29,12 @@ Flags
     print the plan and exit; no subprocesses launched.
 ``--per-source-timeout-s N``
     per-backfill wall-clock cap (default 1200 s / 20 min, per brief).
+``--nbm-source {gribstream,raw-grib2}``
+    which NBM backfill to run (default ``gribstream``). The ``raw-grib2`` path
+    invokes the legacy, deprecated ``backfill_nbm.py`` that pulls ~180 MB-per-
+    lead-hour CONUS core grib2 files from the public ``noaa-nbm-grib2-pds``
+    S3 bucket; it is retained only as a fallback for GribStream outages,
+    air-gapped environments, and provenance audits. See issue #45.
 """
 
 from __future__ import annotations
@@ -275,25 +281,74 @@ def _output_exists(kind: str, path: Path) -> bool:
     raise ValueError(f"Unknown output_kind: {kind}")
 
 
+# NBM source selection (#45). The GribStream script ships in PR #44; if it is
+# not yet present on disk we fall back to the legacy raw-grib2 path with a log
+# warning so the orchestrator remains runnable regardless of merge order.
+NBM_SOURCE_SCRIPTS: dict[str, str] = {
+    "gribstream": "scripts/backtest/backfill_gribstream_nbm.py",
+    "raw-grib2": "scripts/backtest/backfill_nbm.py",
+}
+
+
+def _resolve_nbm_script(nbm_source: str, repo_root: Path | None = None) -> str:
+    """Resolve the NBM script path, falling back to raw-grib2 if needed.
+
+    GribStream is the default (#45). If ``--nbm-source gribstream`` is chosen
+    but the GribStream script isn't on disk yet (e.g. PR #44 not merged in this
+    checkout), log a warning and fall back to the legacy raw-grib2 path so the
+    orchestrator still runs.
+    """
+    if nbm_source not in NBM_SOURCE_SCRIPTS:
+        raise ValueError(
+            f"Unknown --nbm-source {nbm_source!r}; "
+            f"expected one of {sorted(NBM_SOURCE_SCRIPTS)}"
+        )
+    script = NBM_SOURCE_SCRIPTS[nbm_source]
+    root = repo_root if repo_root is not None else Path(__file__).resolve().parents[2]
+    if not (root / script).exists():
+        if nbm_source == "gribstream":
+            logger.warning(
+                "NBM source 'gribstream' requested but {} is missing; "
+                "falling back to deprecated raw-grib2 path (issue #45). "
+                "This usually means PR #44 hasn't merged yet in this checkout.",
+                script,
+            )
+            return NBM_SOURCE_SCRIPTS["raw-grib2"]
+        logger.warning(
+            "NBM source {!r} script {} is missing; leaving path as-is.",
+            nbm_source,
+            script,
+        )
+    return script
+
+
 def build_plan(
     params: RunParams,
     only: list[str] | None,
     skip_cached: bool,
+    nbm_source: str = "gribstream",
 ) -> list[dict[str, Any]]:
     """Build the ordered execution plan.
 
     Each plan entry records the source name, argv, output path, and why
     it will run (``"execute"``) or not (``"skip:cached"``, ``"skip:only"``,
     ``"skip:klax-not-in-stations"``).
+
+    ``nbm_source`` selects the NBM backfill script (``gribstream`` default
+    or ``raw-grib2`` fallback). See issue #45.
     """
     plan: list[dict[str, Any]] = []
     only_set = {s.strip() for s in only} if only else None
+    nbm_script = _resolve_nbm_script(nbm_source)
 
     for spec in SOURCES:
+        # Swap in the selected NBM script without mutating the module-level
+        # SourceSpec (keeps SOURCES immutable across calls / tests).
+        script_path = nbm_script if spec.name == "nbm" else spec.script
         out_path = params.output_dir / spec.output_subpath
         entry: dict[str, Any] = {
             "name": spec.name,
-            "script": spec.script,
+            "script": script_path,
             "output": str(out_path),
             "output_kind": spec.output_kind,
         }
@@ -313,7 +368,7 @@ def build_plan(
             plan.append(entry)
             continue
 
-        argv = [sys.executable, spec.script, *spec.build_argv(params, out_path)]
+        argv = [sys.executable, script_path, *spec.build_argv(params, out_path)]
         entry["argv"] = argv
         entry["action"] = "execute"
         entry["required_env"] = list(spec.required_env)
@@ -748,6 +803,17 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=1200,
         help="Per-backfill wall-clock cap in seconds (default 1200 / 20 min).",
     )
+    parser.add_argument(
+        "--nbm-source",
+        choices=sorted(NBM_SOURCE_SCRIPTS),
+        default="gribstream",
+        help=(
+            "Which NBM backfill to run: 'gribstream' (default, ~100x faster "
+            "HTTPS POST) or 'raw-grib2' (deprecated fallback, pulls ~180 MB "
+            "per lead-hour from the public noaa-nbm-grib2-pds S3 bucket). "
+            "See issue #45."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -764,7 +830,12 @@ def main(argv: list[str] | None = None) -> int:
     log_dir = params.output_dir / "logs"
 
     only = [s.strip() for s in args.only.split(",")] if args.only else None
-    plan = build_plan(params, only=only, skip_cached=args.skip_live_if_cached)
+    plan = build_plan(
+        params,
+        only=only,
+        skip_cached=args.skip_live_if_cached,
+        nbm_source=args.nbm_source,
+    )
 
     # Print the plan (always — serves as the dry-run output too).
     print("=== assemble_backtest_dataset.py plan ===")

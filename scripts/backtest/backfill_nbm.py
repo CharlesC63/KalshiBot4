@@ -1,4 +1,23 @@
-"""NBM (National Blend of Models) archive backfill — backtest-only.
+"""NBM (National Blend of Models) archive backfill — **DEPRECATED**.
+
+.. deprecated::
+    This raw-grib2 NBM backfill is deprecated in favour of
+    :mod:`scripts.backtest.backfill_gribstream_nbm` (see PR #44 / issue #45).
+
+    The GribStream path was live-benchmarked at ~100× faster than this one
+    (1 yr × 15 stations × 2 m TMP completed in ~96 s / 6.9 MB via a single
+    HTTPS POST, vs. this script grinding through ~180 MB-per-lead-hour CONUS
+    core grib2 files from the public ``noaa-nbm-grib2-pds`` S3 bucket).
+
+    **When to still use this script (it is retained, not removed):**
+
+    * GribStream service outage / rate-limit — raw S3 is an independent fallback.
+    * Air-gapped or offline environments that can't reach the GribStream API.
+    * Provenance / reproducibility audits that need the canonical NOAA bytes.
+
+    New runs should default to ``backfill_gribstream_nbm.py``. The orchestrator
+    (``assemble_backtest_dataset.py``) routes NBM through GribStream by default
+    and keeps this path reachable via ``--nbm-source raw-grib2``.
 
 Downloads station-nearest gridded forecast 2-metre temperatures from the public
 ``noaa-nbm-grib2-pds`` S3 bucket (anonymous / ``boto3.UNSIGNED``) for a range of
@@ -65,6 +84,7 @@ import argparse
 import concurrent.futures as cf
 import pickle
 import time
+import warnings
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -73,6 +93,18 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from loguru import logger
+
+# Deprecation notice: raw-grib2 NBM path is retained as a safety net, but new
+# runs should use scripts/backtest/backfill_gribstream_nbm.py (PR #44 / #45).
+warnings.warn(
+    "scripts/backtest/backfill_nbm.py is deprecated: the raw-grib2 NBM backfill "
+    "is ~100x slower than the GribStream-based replacement in "
+    "scripts/backtest/backfill_gribstream_nbm.py. Prefer that script for new "
+    "runs; this one is retained only as a fallback for GribStream outages, "
+    "air-gapped environments, and provenance audits. See issue #45.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 # Station lat/lon table — mirrors backfill_ensembles.STATION_COORDS.
 STATION_COORDS: dict[str, tuple[float, float]] = {

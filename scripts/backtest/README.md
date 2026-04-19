@@ -9,7 +9,27 @@ stages on held-out historical data.
 |--------|-----|-------|
 | IEM ASOS archive | https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py | Hourly ASOS observations; 1-minute data available for some stations |
 | Open-Meteo Historical Forecast API | https://historical-forecast-api.open-meteo.com/v1/forecast | Hindcast archive of NWP model output; requires `OPEN_METEO_API_KEY` |
+| NBM (GribStream) | https://gribstream.com/ | **Default** NBM backfill; single HTTPS POST, ~100× faster than raw grib2 (see `backfill_gribstream_nbm.py`, PR #44) |
+| NBM (raw grib2, fallback) | `s3://noaa-nbm-grib2-pds` | **Deprecated** but retained (see `backfill_nbm.py`, issue #45); used only for GribStream outages, air-gapped runs, provenance |
 | Kalshi orderbook snapshots | S3 prefix `kalshi_orderbooks/` | Internal; requires AWS credentials |
+
+### NBM source (GribStream vs. raw grib2)
+
+NBM forecasts can be pulled two ways:
+
+1. **GribStream (default, preferred)** — `scripts/backtest/backfill_gribstream_nbm.py`.
+   One HTTPS POST against the GribStream service returns station-extracted
+   temperatures as CSV/parquet. Live-benchmarked at 1 yr × 15 stations × 2 m TMP
+   in ~96 s / ~6.9 MB.
+2. **Raw grib2 (deprecated, fallback)** — `scripts/backtest/backfill_nbm.py`.
+   Iterates over per-cycle / per-lead CONUS core grib2 files in the public
+   `noaa-nbm-grib2-pds` S3 bucket (~180 MB per lead-hour). Emits a
+   `DeprecationWarning` on import. Retained as a safety net for GribStream
+   outages, air-gapped environments, and provenance audits.
+
+The orchestrator (`assemble_backtest_dataset.py`) selects the source via
+`--nbm-source {gribstream,raw-grib2}` (default `gribstream`). Full
+operator runbook: see issue #32.
 
 ### AIFS / AI-GFS Archive Gap
 

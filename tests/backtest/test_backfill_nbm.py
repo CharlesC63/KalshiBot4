@@ -1,6 +1,12 @@
 """Tests for scripts/backtest/backfill_nbm.py.
 
 All tests are offline / fixture-driven — no network or AWS access.
+
+The module itself emits a DeprecationWarning on import (issue #45) pointing
+at ``backfill_gribstream_nbm.py`` as the preferred replacement. The raw
+grib2 path is retained as a safety-net for GribStream outages / air-gapped
+runs, so its tests must keep passing. We assert the warning fires on the
+first import below, then silence it module-wide so later tests stay green.
 """
 
 from __future__ import annotations
@@ -8,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 import pickle
 import sys
+import warnings
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -16,13 +23,37 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-# Import the script as a module (not on sys.path by default).
+# Keep the deprecation warning from failing any `-W error` test run.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:scripts/backtest/backfill_nbm.py is deprecated:DeprecationWarning"
+)
+
+# Import the script as a module (not on sys.path by default). Assert the
+# module-level DeprecationWarning (issue #45) fires exactly here.
 SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "backtest" / "backfill_nbm.py"
 spec = importlib.util.spec_from_file_location("kb4_backfill_nbm", SCRIPT_PATH)
 assert spec is not None and spec.loader is not None
 backfill_nbm = importlib.util.module_from_spec(spec)
 sys.modules["kb4_backfill_nbm"] = backfill_nbm
-spec.loader.exec_module(backfill_nbm)
+with warnings.catch_warnings(record=True) as _caught:
+    warnings.simplefilter("always")
+    spec.loader.exec_module(backfill_nbm)
+assert any(
+    issubclass(w.category, DeprecationWarning)
+    and "backfill_nbm.py is deprecated" in str(w.message)
+    for w in _caught
+), "backfill_nbm.py must emit a DeprecationWarning on import (issue #45)"
+
+
+def test_backfill_nbm_emits_deprecation_warning_on_import() -> None:
+    """Re-import the module fresh and confirm the DeprecationWarning fires."""
+    fresh_spec = importlib.util.spec_from_file_location(
+        "kb4_backfill_nbm_reimport", SCRIPT_PATH
+    )
+    assert fresh_spec is not None and fresh_spec.loader is not None
+    fresh_mod = importlib.util.module_from_spec(fresh_spec)
+    with pytest.warns(DeprecationWarning, match="backfill_nbm.py is deprecated"):
+        fresh_spec.loader.exec_module(fresh_mod)
 
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "nbm" / "tiny_nbm.pkl"

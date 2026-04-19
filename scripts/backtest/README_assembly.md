@@ -98,7 +98,7 @@ never committed. Required env vars per source:
 | `obs` | *(none — IEM is open)* |
 | `hf_asos` | `SYNOPTIC_TOKEN` |
 | `era5` | `~/.cdsapirc` (or `CDS_API_KEY`) |
-| `nbm` | *(unsigned S3)* |
+| `nbm` | *(none — GribStream is open; raw-grib2 fallback uses unsigned S3)* |
 | `goes` | *(unsigned S3)* |
 | `kalshi_historical` | `KALSHI_API_KEY_ID`, `KALSHI_PRIVATE_KEY_PATH` |
 
