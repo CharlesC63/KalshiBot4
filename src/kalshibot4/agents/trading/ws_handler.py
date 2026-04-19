@@ -18,7 +18,7 @@ wins). Pending tasks are tracked so `shutdown()` can wait for them.
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from loguru import logger
 
@@ -32,6 +32,26 @@ from kalshibot4.shared.redis.client import RedisClient
 from kalshibot4.shared.s3.client import S3Client
 
 DEBOUNCE_SECONDS = 0.5
+
+
+def _partition_day_from_record(record: TradeRecord) -> date:
+    """Return the S3 partition day derived from the fill's own timestamp.
+
+    Falls back to current UTC date if `filled_at_utc` is missing or
+    unparseable — in that case we prefer availability over strict
+    correctness and log elsewhere.
+    """
+    stamp = record.filled_at_utc
+    if stamp:
+        try:
+            parsed = datetime.fromisoformat(stamp)
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=UTC)
+            return parsed.astimezone(UTC).date()
+    return datetime.now(tz=UTC).date()
 
 
 class WSHandler:
@@ -109,8 +129,12 @@ class WSHandler:
             metrics.record_error("trading", "ws_handler_fill_parse")
             return
 
-        # Append to redis + s3 (best effort).
-        await snapshot_writer.append_trade(record, self._redis, self._s3)
+        # Append to redis + s3 (best effort). The S3 partition key must
+        # be derived from the fill's own timestamp — NOT wall-clock — so a
+        # fill that arrives at 23:59:59Z and persists at 00:00:01Z still
+        # files under the day it was filled.
+        fill_day = _partition_day_from_record(record)
+        await snapshot_writer.append_trade(record, self._redis, self._s3, today=fill_day)
 
         # Atomic bankroll/pnl update.
         delta = (
