@@ -28,6 +28,22 @@ CDS authentication
 ``cdsapi.Client()`` reads ``~/.cdsapirc`` automatically. The CDS API key is
 **never** logged or echoed from this script.
 
+Open-Meteo archive (Pro)
+------------------------
+Passing ``--provider open-meteo-archive`` fetches hourly 2-m temperature
+from Open-Meteo's Pro historical weather API instead of CDS. Open-Meteo's
+archive is **ERA5-derived**, so downstream consumers treat it as
+equivalent reanalysis data (the ``source`` column is written as
+``OPEN_METEO_ARCHIVE_ERA5`` to make the lineage explicit).
+
+Tradeoff: the Open-Meteo path is roughly two orders of magnitude faster
+than CDS and sidesteps the CDS queue entirely, at the cost of going
+through a third-party redistributor instead of the authoritative
+Copernicus endpoint. Requires the ``OPEN_METEO_API_KEY`` environment
+variable (typically sourced from ``.env.local``).
+
+The CDS path remains the default; this flag is purely additive.
+
 Offline mode
 ------------
 ``--offline --fixture <path>`` loads a small netCDF/pickled xarray slice
@@ -120,6 +136,9 @@ ERA5_VARIABLE = "2m_temperature"
 SUBMIT_DELAY_S = 5.0
 MAX_RETRIES = 5
 RETRY_BACKOFFS_S: list[float] = [10.0, 30.0, 60.0, 120.0, 300.0]
+
+# Open-Meteo archive provider constants.
+OPEN_METEO_SOURCE = "OPEN_METEO_ARCHIVE_ERA5"
 
 OUTPUT_COLUMNS: list[str] = [
     "date",
@@ -446,6 +465,270 @@ def fetch_station_year(
 
 
 # ---------------------------------------------------------------------------
+# Open-Meteo archive provider
+# ---------------------------------------------------------------------------
+
+
+def _build_open_meteo_client(cache_expire_s: int = 1800) -> Any:
+    """Build an ``openmeteo_requests.Client`` with the same caching + retry
+    pattern as ``src/kalshibot4/shared/ingestion/ensemble.py``.
+
+    Kept as a thin helper so tests can monkey-patch it with a fake client.
+    """
+    import openmeteo_requests
+    import requests_cache
+    from retry_requests import retry
+
+    cache_session = requests_cache.CachedSession(
+        ".cache", expire_after=cache_expire_s, timeout=10
+    )
+    retry_session = retry(cache_session, retries=3, backoff_factor=0.5)
+    return openmeteo_requests.Client(session=retry_session)
+
+
+def fetch_station_open_meteo_archive(
+    station: str,
+    lat: float,
+    lon: float,
+    start_date: Any,
+    end_date: Any,
+    api_key: str,
+    *,
+    client: Any | None = None,
+) -> pd.DataFrame:
+    """Fetch one station's hourly 2-m temperature from Open-Meteo's Pro archive.
+
+    Open-Meteo's historical weather API accepts an arbitrary ``start_date`` /
+    ``end_date`` in a single request, so there is no need to split by year
+    the way the CDS path does.
+
+    Args:
+        station: ICAO code (used only for log context).
+        lat: Station latitude.
+        lon: Station longitude.
+        start_date: ``date`` or anything ``isoformat()``-able (YYYY-MM-DD).
+        end_date: ``date`` or anything ``isoformat()``-able (YYYY-MM-DD).
+        api_key: Open-Meteo Pro API key (``OPEN_METEO_API_KEY``).
+        client: Optional pre-built ``openmeteo_requests.Client``-shaped
+            object for tests. When ``None``, a real client is built via
+            ``_build_open_meteo_client``.
+
+    Returns:
+        DataFrame with columns ``datetime_utc`` (tz-aware UTC) and
+        ``temperature_c`` (float). Returns an empty DataFrame (with
+        correct columns/dtypes) if the API returns no data.
+    """
+    from kalshibot4.shared.ingestion.openmeteo_hosts import get_openmeteo_host
+
+    archive_url, archive_auth = get_openmeteo_host("archive", api_key=api_key)
+
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "start_date": start_date.isoformat(),
+        "end_date": end_date.isoformat(),
+        "hourly": ["temperature_2m"],
+        # Always fetch in UTC; local-civil-day bucketing happens in the
+        # aggregation step so the semantics match the CDS path exactly.
+        "timezone": "UTC",
+        "temperature_unit": "celsius",
+        **archive_auth,
+    }
+
+    if client is None:  # pragma: no cover - exercised only in live mode
+        client = _build_open_meteo_client()
+
+    logger.info(
+        "Open-Meteo archive fetch {} {}..{}",
+        station,
+        params["start_date"],
+        params["end_date"],
+    )
+    responses = client.weather_api(archive_url, params=params)
+    if not responses:
+        return _empty_open_meteo_hourly_frame()
+
+    response = responses[0]
+    hourly = response.Hourly()
+    if hourly is None:
+        return _empty_open_meteo_hourly_frame()
+
+    try:
+        values = hourly.Variables(0).ValuesAsNumpy()
+    except Exception:
+        return _empty_open_meteo_hourly_frame()
+
+    if values is None or len(values) == 0:
+        return _empty_open_meteo_hourly_frame()
+
+    times = pd.date_range(
+        start=pd.to_datetime(hourly.Time(), unit="s", utc=True),
+        end=pd.to_datetime(hourly.TimeEnd(), unit="s", utc=True),
+        freq=pd.Timedelta(seconds=hourly.Interval()),
+        inclusive="left",
+    )
+    # Defensive: truncate to the shorter of the two.
+    n = min(len(times), len(values))
+    df = pd.DataFrame(
+        {
+            "datetime_utc": times[:n],
+            "temperature_c": pd.Series(values[:n]).astype("float64"),
+        }
+    )
+    df = df.dropna(subset=["temperature_c"]).reset_index(drop=True)
+    return df
+
+
+def _empty_open_meteo_hourly_frame() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "datetime_utc": pd.Series([], dtype="datetime64[ns, UTC]"),
+            "temperature_c": pd.Series([], dtype="float64"),
+        }
+    )
+
+
+def aggregate_open_meteo_to_daily(
+    hourly_df: pd.DataFrame,
+    station: str,
+    tz_name: str,
+) -> pd.DataFrame:
+    """Aggregate Open-Meteo hourly °C data to the existing daily °F schema.
+
+    Args:
+        hourly_df: DataFrame with ``datetime_utc`` (UTC tz-aware) and
+            ``temperature_c`` columns.
+        station: ICAO identifier.
+        tz_name: IANA time zone for local-civil-day bucketing.
+
+    Returns:
+        DataFrame conforming to ``OUTPUT_COLUMNS``, with ``source`` set to
+        ``OPEN_METEO_ARCHIVE_ERA5``. Empty input → empty frame with
+        matching dtypes.
+    """
+    if hourly_df is None or hourly_df.empty:
+        return _empty_daily_frame()
+
+    tz = ZoneInfo(tz_name)
+    df = hourly_df.copy()
+    df["datetime_utc"] = pd.to_datetime(df["datetime_utc"], utc=True)
+    local_ts = df["datetime_utc"].dt.tz_convert(tz)
+    df["_local_date"] = local_ts.dt.date
+    df["t_f"] = (df["temperature_c"].astype("float64") * 9.0 / 5.0) + 32.0
+
+    grouped = df.groupby("_local_date", sort=True)["t_f"]
+    daily = pd.DataFrame(
+        {
+            "date": list(grouped.groups.keys()),
+            "t_high_f": grouped.max().to_numpy(),
+            "t_low_f": grouped.min().to_numpy(),
+            "t_avg_f": grouped.mean().to_numpy(),
+            "n_hours": grouped.size().to_numpy(),
+        }
+    )
+    daily["station"] = station.upper()
+    daily["tz"] = tz_name
+    daily["source"] = OPEN_METEO_SOURCE
+    daily = daily[OUTPUT_COLUMNS].copy()
+    daily["t_high_f"] = daily["t_high_f"].astype("float32")
+    daily["t_low_f"] = daily["t_low_f"].astype("float32")
+    daily["t_avg_f"] = daily["t_avg_f"].astype("float32")
+    daily["n_hours"] = daily["n_hours"].astype("int16")
+
+    partial = daily[daily["n_hours"] != 24]
+    for _, row in partial.iterrows():
+        logger.warning(
+            "Partial day for {} {}: {} hours (DST transition or missing data)",
+            station,
+            row["date"],
+            int(row["n_hours"]),
+        )
+    return daily.reset_index(drop=True)
+
+
+def backfill_era5_open_meteo(
+    stations: list[str],
+    start: str,
+    end: str,
+    out_dir: Path,
+    api_key: str,
+    *,
+    client: Any | None = None,
+) -> dict[str, Any]:
+    """Backfill ERA5-derived daily temperatures via Open-Meteo's Pro archive.
+
+    Mirrors the return shape of ``backfill_era5`` so downstream callers can
+    treat both providers uniformly. Unlike CDS (one request per station per
+    year), Open-Meteo's archive endpoint handles the full date range in a
+    single request per station.
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if not api_key:
+        raise ValueError(
+            "Open-Meteo archive provider requires OPEN_METEO_API_KEY "
+            "(env var or explicit argument)."
+        )
+
+    start_date = pd.Timestamp(start).date()
+    end_date = pd.Timestamp(end).date()
+    if end_date < start_date:
+        raise ValueError(f"--end ({end}) precedes --start ({start})")
+
+    for s in stations:
+        if s not in STATION_COORDS:
+            raise ValueError(
+                f"Unknown station {s!r}; must be one of {sorted(STATION_COORDS)}"
+            )
+
+    n_years = pd.Timestamp(end).year - pd.Timestamp(start).year + 1
+    processed = 0
+    total_rows = 0
+    total_files = 0
+
+    for station in stations:
+        lat, lon = STATION_COORDS[station]
+        tz_name = STATION_TZ[station]
+
+        t0 = time.perf_counter()
+        hourly = fetch_station_open_meteo_archive(
+            station,
+            lat,
+            lon,
+            start_date,
+            end_date,
+            api_key,
+            client=client,
+        )
+        daily = aggregate_open_meteo_to_daily(hourly, station, tz_name)
+        n_files = write_partitioned(daily, out_dir)
+        elapsed = time.perf_counter() - t0
+        logger.info(
+            "{} {}..{}: {} days, {} files, {:.2f}s (open-meteo-archive)",
+            station,
+            start_date,
+            end_date,
+            len(daily),
+            n_files,
+            elapsed,
+        )
+        processed += 1
+        total_rows += len(daily)
+        total_files += n_files
+
+    summary = {
+        "stations": len(set(stations)),
+        "years_processed": n_years,
+        "years_skipped": 0,
+        "rows_written": total_rows,
+        "files_written": total_files,
+    }
+    logger.info("Open-Meteo archive backfill summary: {}", summary)
+    return summary
+
+
+# ---------------------------------------------------------------------------
 # Fixture loading
 # ---------------------------------------------------------------------------
 
@@ -648,6 +931,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Directory for intermediate netCDF downloads (default: {output}/_raw_nc)",
     )
+    parser.add_argument(
+        "--provider",
+        choices=["cds", "open-meteo-archive"],
+        default="cds",
+        help=(
+            "ERA5 data source. 'cds' (default) uses Copernicus CDS via cdsapi. "
+            "'open-meteo-archive' uses Open-Meteo's Pro archive API "
+            "(ERA5-derived), which is ~100x faster and skips CDS queue "
+            "latency. Requires OPEN_METEO_API_KEY env var."
+        ),
+    )
     return parser
 
 
@@ -657,6 +951,25 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
 
     stations = _parse_stations(args.stations)
 
+    if args.provider == "open-meteo-archive":
+        import os
+
+        api_key = os.environ.get("OPEN_METEO_API_KEY", "").strip()
+        if not api_key:
+            raise ValueError(
+                "--provider open-meteo-archive requires the "
+                "OPEN_METEO_API_KEY environment variable to be set "
+                "(typically sourced from .env.local)."
+            )
+        return backfill_era5_open_meteo(
+            stations=stations,
+            start=args.start,
+            end=args.end,
+            out_dir=Path(args.output),
+            api_key=api_key,
+        )
+
+    # Default CDS path — unchanged.
     return backfill_era5(
         stations=stations,
         start=args.start,
