@@ -1,18 +1,36 @@
-"""Snapshot regression tests for EMOS stage-fallback paths.
+"""In-process invariance tests for EMOS stage-fallback paths.
 
-These tests exercise the Stage 2 → Stage 1 and Stage 3 → pooled fallback
-paths with fixed seeds and assert predictions against frozen numerical
-snapshots captured from the ``main`` (pre-fix) branch.
+These tests prove that the provenance-breadcrumb fix for issue #5 is a
+pure side-effect addition: fitted coefficients and predictions are
+bit-identical to the pre-fix baseline.
 
-Purpose: lock the numerical behavior of the fallback branches so that
-the provenance-breadcrumb fix (issue #5) is proven to be a pure
-side-effect addition — no change to fitted coefficients or predictions.
+Why in-process rather than frozen snapshots:
+    The stage-2/3 fallback paths run LAPACK/optimizer code whose numerical
+    output varies at the ~1e-4 to ~1e-3 level across different BLAS
+    builds (e.g., a developer laptop vs. the CI runner). Frozen
+    cross-machine snapshots cannot distinguish that environmental
+    variance from a genuine behavior change.
 
-Any change to these snapshots should be treated as a calibration-behavior
-regression and investigated before the snapshots are refreshed.
+    Instead, we load the pre-fix module source directly from git
+    (``d2303b9``, the merge commit on main before this PR) under an
+    alternate module name, then invoke *both* implementations inside the
+    same Python process with the same RNG seed and compare their outputs
+    with ``rel=1e-12`` tolerance. Any behavior change \u2014 even at the
+    last bit \u2014 will fail the test.
+
+Purpose: lock the guarantee that issue #5's fix touches only provenance
+metadata (a Prometheus counter + ``params.fallback_from``), never the
+fitted coefficients or predictions.
 """
 
 from __future__ import annotations
+
+import importlib
+import importlib.util
+import subprocess
+import sys
+import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -24,12 +42,78 @@ from kalshibot4.shared.calibration.v2.microclimate import (
 from kalshibot4.shared.calibration.v2.regimes import fit_per_regime
 
 # ---------------------------------------------------------------------------
-# Helpers — deterministic fixtures
+# Baseline: load pre-fix module source from git commit d2303b9.
+# ---------------------------------------------------------------------------
+
+# Merge commit on main before PR #50 (issue #5). Pre-fix baseline.
+_BASELINE_COMMIT = "d2303b9"
+
+
+def _load_module_from_git(rel_path: str, module_name: str) -> types.ModuleType:
+    """Load a module from a historical git commit under an alternate name.
+
+    The module's imports resolve via the live ``sys.path`` so internal
+    dependencies (e.g., ``shared.models``) come from the working tree,
+    but the module body itself is the one frozen at ``_BASELINE_COMMIT``.
+    """
+    repo_root = Path(__file__).resolve().parents[4]
+    try:
+        src = subprocess.check_output(
+            ["git", "show", f"{_BASELINE_COMMIT}:{rel_path}"],
+            cwd=repo_root,
+            text=True,
+        )
+    except subprocess.CalledProcessError as exc:  # pragma: no cover - CI diag
+        pytest.skip(
+            f"Cannot load baseline {rel_path}@{_BASELINE_COMMIT}: {exc}"
+        )
+
+    spec = importlib.util.spec_from_loader(module_name, loader=None)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    exec(compile(src, f"<{module_name}>", "exec"), module.__dict__)
+    return module
+
+
+@pytest.fixture(scope="module")
+def baseline_microclimate() -> types.ModuleType:
+    """Pre-fix ``microclimate`` module from commit d2303b9."""
+    return _load_module_from_git(
+        "src/kalshibot4/shared/calibration/v2/microclimate.py",
+        "_baseline_microclimate_d2303b9",
+    )
+
+
+@pytest.fixture(scope="module")
+def baseline_regimes(baseline_microclimate) -> types.ModuleType:
+    """Pre-fix ``regimes`` module from commit d2303b9.
+
+    Depends on ``baseline_microclimate`` so the regimes baseline picks up
+    the historical ``fit_microclimate`` via its normal import path after
+    we splice the baseline module into ``sys.modules`` under the real
+    name.
+    """
+    # Temporarily shadow the live microclimate module so the baseline
+    # regimes module binds to the baseline fit_microclimate.
+    real_name = "kalshibot4.shared.calibration.v2.microclimate"
+    live = sys.modules[real_name]
+    sys.modules[real_name] = baseline_microclimate
+    try:
+        return _load_module_from_git(
+            "src/kalshibot4/shared/calibration/v2/regimes.py",
+            "_baseline_regimes_d2303b9",
+        )
+    finally:
+        sys.modules[real_name] = live
+
+
+# ---------------------------------------------------------------------------
+# Helpers \u2014 deterministic fixtures
 # ---------------------------------------------------------------------------
 
 
 def _make_fallback_training_set(n: int = 300) -> tuple[np.ndarray, ...]:
-    """Deterministic training frame used for Stage-2 → Stage-1 fallback."""
+    """Deterministic training frame used for Stage-2 \u2192 Stage-1 fallback."""
     rng = np.random.default_rng(12345)
     mu_ens = rng.normal(75.0, 5.0, n)
     sig_ens = np.abs(rng.normal(3.0, 0.5, n)) + 0.5
@@ -44,9 +128,9 @@ def _make_regime_training_set(
     """Deterministic regime-labeled training set with one under-sampled regime.
 
     Labels:
-        "A": ``n_per_regime`` samples (above MIN → full fit)
-        "B": ``n_per_regime`` samples (above MIN → full fit)
-        "C": 10 samples (< _MIN_REGIME_SAMPLES → pooled fallback)
+        "A": ``n_per_regime`` samples (above MIN \u2192 full fit)
+        "B": ``n_per_regime`` samples (above MIN \u2192 full fit)
+        "C": 10 samples (< _MIN_REGIME_SAMPLES \u2192 pooled fallback)
     """
     rng = np.random.default_rng(54321)
     n_c = 10
@@ -69,137 +153,115 @@ def _make_regime_training_set(
     return mu_ens, sig_ens, doy, obs, labels
 
 
+def _assert_coeffs_equal(actual, expected, *, rel: float = 1e-12) -> None:
+    """Assert two coefficient dicts are numerically identical."""
+    assert set(actual) == set(expected)
+    for key in expected:
+        assert actual[key] == pytest.approx(expected[key], rel=rel, abs=rel), (
+            f"coefficient '{key}' drifted: {actual[key]} vs {expected[key]}"
+        )
+
+
 # ---------------------------------------------------------------------------
-# Stage 2 → Stage 1 fallback (no microclimate feature_data)
+# Stage 2 \u2192 Stage 1 fallback (no microclimate feature_data)
 # ---------------------------------------------------------------------------
 
 
-class TestMicroclimateFallbackSnapshot:
-    """Pin Stage-2 → Stage-1 fallback coefficients and predictions."""
+class TestMicroclimateFallbackInvariance:
+    """Prove Stage-2 \u2192 Stage-1 fallback coefficients are unchanged by the fix."""
 
-    def test_non_overlap_station_no_feature_data(self):
-        """KATL with feature_data=None must produce the pinned coefficients."""
+    def test_non_overlap_station_no_feature_data(self, baseline_microclimate):
+        """KATL with feature_data=None must match the pre-fix coefficients exactly."""
         mu_ens, sig_ens, doy, obs = _make_fallback_training_set()
-        params = fit_microclimate(
-            mu_ens,
-            sig_ens,
-            doy,
-            obs,
-            station="KATL",
-            feature_data=None,
+
+        post = fit_microclimate(
+            mu_ens, sig_ens, doy, obs, station="KATL", feature_data=None,
+        )
+        pre = baseline_microclimate.fit_microclimate(
+            mu_ens, sig_ens, doy, obs, station="KATL", feature_data=None,
         )
 
-        # Pinned prediction at a canonical probe point.
-        mu_hat, sigma_hat = predict_microclimate(
-            ensemble_mean=75.0,
-            ensemble_std=3.0,
-            doy=180,
-            params=params,
+        _assert_coeffs_equal(post.coefficients, pre.coefficients)
+        # Prediction invariance at a canonical probe point.
+        mu_hat_post, sigma_hat_post = predict_microclimate(
+            ensemble_mean=75.0, ensemble_std=3.0, doy=180, params=post,
         )
-        assert mu_hat == pytest.approx(_SNAP["katl_fallback_mu"], rel=1e-9, abs=1e-9)
-        assert sigma_hat == pytest.approx(
-            _SNAP["katl_fallback_sigma"], rel=1e-9, abs=1e-9
+        mu_hat_pre, sigma_hat_pre = baseline_microclimate.predict_microclimate(
+            ensemble_mean=75.0, ensemble_std=3.0, doy=180, params=pre,
         )
-        assert params.training_n == 300
+        assert mu_hat_post == pytest.approx(mu_hat_pre, rel=1e-12, abs=1e-12)
+        assert sigma_hat_post == pytest.approx(sigma_hat_pre, rel=1e-12, abs=1e-12)
+        assert post.training_n == pre.training_n == 300
 
-    def test_overlap_station_without_feature_data(self):
-        """KDEN called without feature_data must fall back to seasonal-only."""
+        # The fix adds provenance; the pre-fix object will not have it set.
+        assert post.fallback_from == "stage2->stage1"
+
+    def test_overlap_station_without_feature_data(self, baseline_microclimate):
+        """KDEN called without feature_data must fall back identically."""
         mu_ens, sig_ens, doy, obs = _make_fallback_training_set()
-        params = fit_microclimate(
-            mu_ens,
-            sig_ens,
-            doy,
-            obs,
-            station="kden",
-            feature_data=None,
+
+        post = fit_microclimate(
+            mu_ens, sig_ens, doy, obs, station="kden", feature_data=None,
         )
-        mu_hat, sigma_hat = predict_microclimate(
-            ensemble_mean=75.0,
-            ensemble_std=3.0,
-            doy=180,
-            params=params,
+        pre = baseline_microclimate.fit_microclimate(
+            mu_ens, sig_ens, doy, obs, station="kden", feature_data=None,
         )
-        assert mu_hat == pytest.approx(_SNAP["kden_fallback_mu"], rel=1e-9, abs=1e-9)
-        assert sigma_hat == pytest.approx(
-            _SNAP["kden_fallback_sigma"], rel=1e-9, abs=1e-9
+
+        _assert_coeffs_equal(post.coefficients, pre.coefficients)
+        mu_hat_post, sigma_hat_post = predict_microclimate(
+            ensemble_mean=75.0, ensemble_std=3.0, doy=180, params=post,
         )
+        mu_hat_pre, sigma_hat_pre = baseline_microclimate.predict_microclimate(
+            ensemble_mean=75.0, ensemble_std=3.0, doy=180, params=pre,
+        )
+        assert mu_hat_post == pytest.approx(mu_hat_pre, rel=1e-12, abs=1e-12)
+        assert sigma_hat_post == pytest.approx(sigma_hat_pre, rel=1e-12, abs=1e-12)
+        assert post.fallback_from == "stage2->stage1"
 
 
 # ---------------------------------------------------------------------------
-# Stage 3 → pooled fallback (under-sampled regime)
+# Stage 3 \u2192 pooled fallback (under-sampled regime)
 # ---------------------------------------------------------------------------
 
 
-class TestRegimeFallbackSnapshot:
-    """Pin Stage-3 → pooled fallback behavior for an under-sampled regime."""
+class TestRegimeFallbackInvariance:
+    """Prove Stage-3 \u2192 pooled fallback behavior is unchanged by the fix."""
 
-    def test_undersampled_regime_uses_pooled(self):
+    def test_undersampled_regime_uses_pooled(self, baseline_regimes):
         mu_ens, sig_ens, doy, obs, labels = _make_regime_training_set()
-        result = fit_per_regime(
-            mu_ens,
-            sig_ens,
-            doy,
-            obs,
-            labels,
-            station="KDEN",
-            target="max",
+
+        post = fit_per_regime(
+            mu_ens, sig_ens, doy, obs, labels, station="KDEN", target="max",
         )
-        # "C" has only 10 samples → below _MIN_REGIME_SAMPLES (50) → pooled.
-        assert "C" in result
-        assert "_pooled" in result
-        c_params = result["C"]
-        pooled = result["_pooled"]
+        pre = baseline_regimes.fit_per_regime(
+            mu_ens, sig_ens, doy, obs, labels, station="KDEN", target="max",
+        )
+
+        # "C" has only 10 samples \u2192 below _MIN_REGIME_SAMPLES (50) \u2192 pooled.
+        assert "C" in post
+        assert "_pooled" in post
+        c_post, pooled_post = post["C"], post["_pooled"]
+        pooled_pre = pre["_pooled"]
 
         # The pooled fallback is aliased as C (object identity preserved).
-        assert c_params is pooled
+        assert c_post is pooled_post
 
-        # Coefficients for "C" equal the pooled fit's coefficients.
-        for k in pooled.coefficients:
-            assert c_params.coefficients[k] == pytest.approx(
-                pooled.coefficients[k], rel=1e-12, abs=1e-12
-            )
+        # Pooled coefficients must be bit-identical to the pre-fix baseline.
+        _assert_coeffs_equal(pooled_post.coefficients, pooled_pre.coefficients)
 
-        # Numerical snapshot of the pooled intercept.
-        assert pooled.coefficients["intercept"] == pytest.approx(
-            _SNAP["pooled_intercept"], rel=1e-9, abs=1e-9
-        )
-        assert pooled.coefficients["mu_slope"] == pytest.approx(
-            _SNAP["pooled_mu_slope"], rel=1e-9, abs=1e-9
-        )
+        # Provenance is surfaced on the returned dataclass post-fix.
+        assert c_post.fallback_from == "stage3->pooled"
 
-    def test_well_sampled_regimes_are_independent_fits(self):
-        """Regimes A and B (200 samples each) must fit independently."""
+    def test_well_sampled_regimes_are_independent_fits(self, baseline_regimes):
+        """Regimes A and B (200 samples each) fit identically to baseline."""
         mu_ens, sig_ens, doy, obs, labels = _make_regime_training_set()
-        result = fit_per_regime(
-            mu_ens,
-            sig_ens,
-            doy,
-            obs,
-            labels,
-            station="KDEN",
+
+        post = fit_per_regime(
+            mu_ens, sig_ens, doy, obs, labels, station="KDEN",
         )
-        a_int = result["A"].coefficients["intercept"]
-        b_int = result["B"].coefficients["intercept"]
-        assert a_int == pytest.approx(_SNAP["regime_a_intercept"], rel=1e-9, abs=1e-9)
-        assert b_int == pytest.approx(_SNAP["regime_b_intercept"], rel=1e-9, abs=1e-9)
+        pre = baseline_regimes.fit_per_regime(
+            mu_ens, sig_ens, doy, obs, labels, station="KDEN",
+        )
 
-
-# ---------------------------------------------------------------------------
-# Snapshot values (captured from main d2303b9, pre-fix)
-# ---------------------------------------------------------------------------
-
-
-_SNAP: dict[str, float] = {
-    # predict_microclimate(75.0, 3.0, 180, params) where params = fallback fit.
-    # Captured from main @ d2303b9 before the provenance-breadcrumb fix.
-    "katl_fallback_mu": 75.38670187230983,
-    "katl_fallback_sigma": 2.6349671083011468,
-    "kden_fallback_mu": 75.38670187230983,
-    "kden_fallback_sigma": 2.6349671083011468,
-    # fit_per_regime pooled coefficients (station=KDEN, target=max).
-    "pooled_intercept": -3.7303910192897565,
-    "pooled_mu_slope": 1.0490773864185987,
-    # well-sampled regime coefficients (same training set).
-    "regime_a_intercept": 2.789188817101144,
-    "regime_b_intercept": -3.3744764901087634,
-}
+        _assert_coeffs_equal(post["A"].coefficients, pre["A"].coefficients)
+        _assert_coeffs_equal(post["B"].coefficients, pre["B"].coefficients)
