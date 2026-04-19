@@ -1,5 +1,15 @@
 # v1 Stage 1 baseline
 
+## ⚠️ Status: PROVISIONAL_v0
+
+These numbers were seeded from a 90-day fixture (`tests/backtest/fixtures/tiny_backtest.parquet`), which is below the ≥30-date-per-fold minimum for Stage 1 EMOS. The fitter falls back to identity params on this fixture, so the metrics are **structurally placeholder values, not a real Stage 1 reference**.
+
+Reseed from the real 2yr backfill (tracked in [#32](https://github.com/CharlesC63/KalshiBot4/issues/32)) once that lands — and after [#29](https://github.com/CharlesC63/KalshiBot4/issues/29) (restore SYNOPTIC_TOKEN), [#30](https://github.com/CharlesC63/KalshiBot4/issues/30) (fix `backfill_ensembles.py` Open-Meteo model id), [#31](https://github.com/CharlesC63/KalshiBot4/issues/31) (IEM rate-limit / Synoptic fallback) are resolved.
+
+**Do not rely on these numbers for regression decisions until reseeded.**
+
+---
+
 `v1_stage1.json` is the regression baseline used by the nightly CI
 workflow (`.github/workflows/nightly.yml`) and by `compare_to_baseline.py`.
 
