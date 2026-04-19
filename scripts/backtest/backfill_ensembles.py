@@ -1,10 +1,35 @@
-"""Open-Meteo ensemble API client.
+"""Open-Meteo ensemble / historical-forecast API client.
 
 Downloads per-member hourly 2-m temperature from the Open-Meteo
 **Ensemble API** (https://ensemble-api.open-meteo.com/v1/ensemble)
 and reduces member series client-side into daily (station, target)
 ``ensemble_mean`` / ``ensemble_std`` rows consumed by
 ``scripts/backtest/run_backtest.py``.
+
+Providers
+---------
+* ``--provider ensemble`` (default) — the live Ensemble API. Serves only
+  the most recent ~6 months of issue dates. Returns per-member
+  ``temperature_2m_memberNN`` columns, which is the ideal input for a
+  real ``(mean, std)`` reduction across members.
+* ``--provider historical-forecast`` — the Historical Forecast API
+  (``customer-historical-forecast-api.open-meteo.com/v1/forecast``).
+  Serves initialized-forecast archive dating back years (required for
+  Phase 1→2 exit-gate backfills for the full 1-yr window). It returns
+  a **single deterministic series per model** — no per-member
+  perturbations. Consequences for the ``(mean, std)`` contract:
+
+  - Single model (default ``gfs_seamless``): ``ensemble_mean`` is the
+    daily max/min of that one series. ``ensemble_std`` is reported as
+    **NaN** to signal "spread unknown" rather than "spread is zero".
+    Downstream consumers must treat NaN-std rows as point forecasts
+    (zero-spread is mathematically incorrect — a single deterministic
+    run has no spread at all, not zero spread).
+  - Multi-model (``--models gfs_seamless,ecmwf_ifs025,icon_seamless``):
+    each classical NWP model is treated as one pseudo-member. With ≥2
+    models we compute a real mean+std across their daily extrema.
+    This is the preferred configuration when backfilling historical
+    windows where ensemble members are unavailable.
 
 Why client-side reduction?
 --------------------------
@@ -15,6 +40,7 @@ mean" is to request a real model (e.g. ``gfs_seamless``) which yields
 client. See issue #30.
 
 API: https://ensemble-api.open-meteo.com/v1/ensemble
+     https://open-meteo.com/en/docs/historical-forecast-api
 Auth: Set OPEN_METEO_API_KEY (commercial tier; the free tier does not
 require it). The literal value is loaded from ``.env.local`` and must
 never be logged or committed.
@@ -101,6 +127,12 @@ REQUEST_DELAY_S = 0.5  # seconds between requests
 TIMEOUT_S = 60
 DEFAULT_MODEL = "gfs_seamless"
 
+# Provider flag values. The Ensemble API only serves the most recent ~6
+# months; older windows must use the Historical Forecast API. See #30.
+PROVIDER_ENSEMBLE = "ensemble"
+PROVIDER_HISTORICAL_FORECAST = "historical-forecast"
+PROVIDERS: tuple[str, ...] = (PROVIDER_ENSEMBLE, PROVIDER_HISTORICAL_FORECAST)
+
 # Retry policy for 429 / 5xx.
 RETRY_BACKOFFS_S: tuple[int, ...] = (10, 30, 60, 120, 240)
 MAX_ATTEMPTS = 5
@@ -170,6 +202,12 @@ def extract_member_frame(payload: dict[str, Any]) -> pd.DataFrame:
     control run plus ``hourly.temperature_2m_memberNN`` for each
     perturbed member. We treat them all as members.
 
+    For the ``historical-forecast`` provider the payload has no
+    ``_memberNN`` columns — only ``temperature_2m`` (single deterministic
+    series). That one series is returned as a 1-column DataFrame; the
+    caller is responsible for deciding how to treat the spread (see
+    ``reduce_members_to_daily(..., single_member_std=np.nan)``).
+
     An empty DataFrame is returned if the payload is missing the expected
     hourly block.
     """
@@ -193,6 +231,7 @@ def extract_member_frame(payload: dict[str, Any]) -> pd.DataFrame:
 
 def reduce_members_to_daily(
     members_by_station: dict[str, pd.DataFrame],
+    single_member_std: float = 0.0,
 ) -> pd.DataFrame:
     """Reduce per-member hourly frames into daily (station, target) rows.
 
@@ -200,6 +239,15 @@ def reduce_members_to_daily(
     member's daily max and daily min of ``temperature_2m``. The ensemble
     statistics are the mean and sample standard deviation across
     members of those per-member daily extrema.
+
+    Args:
+        members_by_station: per-station hourly frames; columns are members.
+        single_member_std: std value to report when only one non-NaN
+            member is available for a given (station, date, target). The
+            ensemble provider default is ``0.0`` (preserves pre-existing
+            behavior — 1-member groups are degenerate for that path).
+            The historical-forecast single-model path passes ``np.nan``
+            to signal "spread unknown, not zero".
 
     Output schema (matches ``run_backtest.py`` expectations):
     ``station, date, target, ensemble_mean, ensemble_std``.
@@ -218,8 +266,13 @@ def reduce_members_to_daily(
                 if arr.size == 0:
                     continue
                 mean = float(np.mean(arr))
-                # Sample std (ddof=1) when we have ≥2 members; else 0.0.
-                std = float(np.std(arr, ddof=1)) if arr.size >= 2 else 0.0
+                # Sample std (ddof=1) when we have ≥2 members; else the
+                # caller-specified single-member sentinel.
+                std = (
+                    float(np.std(arr, ddof=1))
+                    if arr.size >= 2
+                    else float(single_member_std)
+                )
                 rows.append({
                     "station": station,
                     "date": pd.Timestamp(ts).strftime("%Y-%m-%d"),
@@ -291,37 +344,58 @@ def fetch_station_members(
     models: list[str],
     api_key: str | None = None,
     session: requests.Session | None = None,
+    provider: str = PROVIDER_ENSEMBLE,
 ) -> pd.DataFrame:
     """Fetch hourly per-member temperatures for one station, across models.
 
     Returns a DataFrame with one column per member (across all requested
     models, concatenated horizontally with unique names). Empty frame if
     every request failed.
+
+    ``provider`` controls which Open-Meteo host is used:
+
+    * ``"ensemble"`` (default): the Ensemble API — ``temperature_2m`` plus
+      ``temperature_2m_memberNN`` columns per model.
+    * ``"historical-forecast"``: the Historical Forecast API — a single
+      deterministic ``temperature_2m`` column per model. Multi-model
+      requests thus yield one pseudo-member per model.
     """
     if station.upper() not in STATION_COORDS:
         logger.warning("Station {} not in coordinate table; skipping.", station)
         return pd.DataFrame()
+
+    if provider not in PROVIDERS:
+        raise ValueError(
+            f"Unknown provider {provider!r}; expected one of {PROVIDERS}"
+        )
 
     lat, lon = STATION_COORDS[station.upper()]
     sess = session or requests.Session()
 
     # Resolve the Open-Meteo host + auth params from the env/api_key.
     # When ``api_key`` is non-empty this yields the Pro per-API subdomain
-    # (customer-ensemble-api.open-meteo.com) and ``{'apikey': key}``;
+    # (e.g. customer-ensemble-api.open-meteo.com or
+    # customer-historical-forecast-api.open-meteo.com) and ``{'apikey': key}``;
     # otherwise the free host and an empty params dict.
-    ensemble_url, _ensemble_auth = get_openmeteo_host("ensemble", api_key=api_key)
+    host_key = (
+        "historical_forecast"
+        if provider == PROVIDER_HISTORICAL_FORECAST
+        else "ensemble"
+    )
+    base_url, _auth = get_openmeteo_host(host_key, api_key=api_key)
 
     per_model_frames: list[pd.DataFrame] = []
     for model in models:
         params = build_request_params(lat, lon, start, end, model, api_key)
         logger.info(
-            "Fetching Open-Meteo ensemble for {} ({} → {}, model={})",
+            "Fetching Open-Meteo {} for {} ({} → {}, model={})",
+            provider,
             station,
             start,
             end,
             model,
         )
-        payload = fetch_with_retry(sess, ensemble_url, params)
+        payload = fetch_with_retry(sess, base_url, params)
         if payload is None:
             continue
         frame = extract_member_frame(payload)
@@ -396,12 +470,31 @@ def backfill_ensembles(
     fixture: Path | None = None,
     api_key: str | None = None,
     use_checkpoint: bool = True,
+    provider: str = PROVIDER_ENSEMBLE,
 ) -> pd.DataFrame:
     """Fetch ensemble data for multiple stations and cache to Parquet.
 
     Output schema: ``station, date, target, ensemble_mean, ensemble_std``.
+
+    ``provider`` selects between the live Ensemble API ("ensemble",
+    default) and the Historical Forecast API ("historical-forecast")
+    used for backfilling windows older than ~6 months. See module
+    docstring for the per-provider (mean, std) semantics.
     """
     models = models or [DEFAULT_MODEL]
+
+    if provider not in PROVIDERS:
+        raise ValueError(
+            f"Unknown provider {provider!r}; expected one of {PROVIDERS}"
+        )
+    # Historical-forecast with a single model has no ensemble spread:
+    # NaN is the honest signal; 0.0 would falsely claim zero spread.
+    # With ≥2 models each model is one pseudo-member and std is real.
+    single_member_std = (
+        float("nan")
+        if provider == PROVIDER_HISTORICAL_FORECAST
+        else 0.0
+    )
 
     if offline:
         if fixture is None or not Path(fixture).exists():
@@ -424,7 +517,9 @@ def backfill_ensembles(
             return df
         logger.info("Offline mode: reading fixture {}", fixture)
         members_by_station = _load_fixture(Path(fixture), stations)
-        result = reduce_members_to_daily(members_by_station)
+        result = reduce_members_to_daily(
+            members_by_station, single_member_std=single_member_std
+        )
         output = Path(output)
         output.parent.mkdir(parents=True, exist_ok=True)
         result.to_parquet(output, index=False)
@@ -444,7 +539,15 @@ def backfill_ensembles(
         if use_checkpoint and checkpoint_exists(ckpt_dir, station, start, end):
             logger.info("Checkpoint present for {} {}→{}; skipping.", station, start, end)
             continue
-        frame = fetch_station_members(station, start, end, models, api_key, session)
+        frame = fetch_station_members(
+            station,
+            start,
+            end,
+            models,
+            api_key,
+            session,
+            provider=provider,
+        )
         if not frame.empty:
             live_members_by_station[station.upper()] = frame
             if use_checkpoint:
@@ -454,7 +557,9 @@ def backfill_ensembles(
     if not live_members_by_station:
         return pd.DataFrame()
 
-    result = reduce_members_to_daily(live_members_by_station)
+    result = reduce_members_to_daily(
+        live_members_by_station, single_member_std=single_member_std
+    )
     result.to_parquet(output, index=False)
     logger.info("Saved {} ensemble rows to {}", len(result), output)
     return result
@@ -487,6 +592,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable per-(station, window) checkpoint skip.",
     )
+    parser.add_argument(
+        "--provider",
+        choices=list(PROVIDERS),
+        default=PROVIDER_ENSEMBLE,
+        help=(
+            "Open-Meteo API to use. 'ensemble' (default) hits the live "
+            "Ensemble API (~6-month window only). 'historical-forecast' "
+            "hits the Historical Forecast API for older dates; with a "
+            "single model it produces NaN std (see module docstring)."
+        ),
+    )
     return parser
 
 
@@ -508,6 +624,7 @@ def main() -> None:
         fixture=fixture,
         api_key=api_key,
         use_checkpoint=not args.no_checkpoint,
+        provider=args.provider,
     )
 
 
