@@ -56,6 +56,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -75,6 +76,25 @@ try:
 except Exception:  # pragma: no cover — dotenv is a soft dep for live runs only
     pass
 
+
+# Routed through the shared host-selector module so that when
+# ``OPEN_METEO_API_KEY`` is set, the Pro per-API subdomain
+# (``customer-ensemble-api.open-meteo.com``) is used instead of the free
+# host. See PR #40 catalog §1.4 / §5.1 and
+# ``src/kalshibot4/shared/ingestion/openmeteo_hosts.py``.
+#
+# We keep the module-level ``OPEN_METEO_ENSEMBLE_URL`` constant bound to
+# the *free* host for backward compatibility with existing imports
+# (tests/backtest/test_backfill_ensembles.py) and to preserve its
+# historical meaning: "the default endpoint when no key is set". The
+# actual URL used at request time is resolved via ``get_openmeteo_host``.
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_REPO_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT / "src"))
+
+from kalshibot4.shared.ingestion.openmeteo_hosts import (  # noqa: E402
+    get_openmeteo_host,
+)
 
 OPEN_METEO_ENSEMBLE_URL = "https://ensemble-api.open-meteo.com/v1/ensemble"
 REQUEST_DELAY_S = 0.5  # seconds between requests
@@ -285,6 +305,12 @@ def fetch_station_members(
     lat, lon = STATION_COORDS[station.upper()]
     sess = session or requests.Session()
 
+    # Resolve the Open-Meteo host + auth params from the env/api_key.
+    # When ``api_key`` is non-empty this yields the Pro per-API subdomain
+    # (customer-ensemble-api.open-meteo.com) and ``{'apikey': key}``;
+    # otherwise the free host and an empty params dict.
+    ensemble_url, _ensemble_auth = get_openmeteo_host("ensemble", api_key=api_key)
+
     per_model_frames: list[pd.DataFrame] = []
     for model in models:
         params = build_request_params(lat, lon, start, end, model, api_key)
@@ -295,7 +321,7 @@ def fetch_station_members(
             end,
             model,
         )
-        payload = fetch_with_retry(sess, OPEN_METEO_ENSEMBLE_URL, params)
+        payload = fetch_with_retry(sess, ensemble_url, params)
         if payload is None:
             continue
         frame = extract_member_frame(payload)
