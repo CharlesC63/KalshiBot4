@@ -26,7 +26,7 @@
 | [#5](https://github.com/CharlesC63/KalshiBot4/issues/5) | Silent fallback from microclimate/regime EMOS to seasonal | enhancement | 2 |
 | [#6](https://github.com/CharlesC63/KalshiBot4/issues/6) | GBM min_samples=500 hardcoded | enhancement | 4 |
 | [#7](https://github.com/CharlesC63/KalshiBot4/issues/7) | predict_* API inconsistency (tuple vs CalibratedForecast) | documentation | 2 |
-| [#8](https://github.com/CharlesC63/KalshiBot4/issues/8) | LightGBM 'X does not have valid feature names' warning | bug (cosmetic) | 4 |
+| [#8](https://github.com/CharlesC63/KalshiBot4/issues/8) | LightGBM 'X does not have valid feature names' warning | bug (cosmetic) | 0 |
 | [#9](https://github.com/CharlesC63/KalshiBot4/issues/9) | Seasonal EMOS silently clips to bounds | enhancement | 1 |
 | [#10](https://github.com/CharlesC63/KalshiBot4/issues/10) | test_on_fill date-dependent flake | bug (test) | 0 |
 | [#11](https://github.com/CharlesC63/KalshiBot4/issues/11) | Synoptic HF-ASOS as backtest data source | enhancement (high) | **1** |
