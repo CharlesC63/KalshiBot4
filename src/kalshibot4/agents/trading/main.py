@@ -39,6 +39,14 @@ async def main() -> None:
 
     rc = RedisClient.from_settings()
     s3 = S3Client.from_settings()
+    # Issue #17: orderbook snapshot bucket may differ from the primary
+    # durable-state bucket. Build a dedicated client only if they differ.
+    orderbook_bucket = settings.ORDERBOOK_S3_BUCKET or settings.S3_BUCKET
+    orderbook_s3 = (
+        s3
+        if orderbook_bucket == settings.S3_BUCKET
+        else S3Client.from_settings(bucket=orderbook_bucket)
+    )
 
     # 1. Reconstruct state --------------------------------------------------
     tickers, live_state = await startup.reconstruct_state(rc)
@@ -90,6 +98,10 @@ async def main() -> None:
         snapshot_writer.hourly_snapshot_loop(rc, s3, stop_event=stop_event),
         name="snapshot",
     )
+    orderbook_snapshot_task = asyncio.create_task(
+        snapshot_writer.orderbook_snapshot_loop(handler, orderbook_s3, stop_event=stop_event),
+        name="orderbook_snapshot",
+    )
 
     logger.info("trading: event loop running")
 
@@ -106,10 +118,16 @@ async def main() -> None:
     except Exception as exc:
         logger.exception("trading: final snapshot failed: {}", exc)
 
-    for task in (ws_task, position_task, snapshot_task):
+    for task in (ws_task, position_task, snapshot_task, orderbook_snapshot_task):
         task.cancel()
     with suppress(asyncio.CancelledError, Exception):
-        await asyncio.gather(ws_task, position_task, snapshot_task, return_exceptions=True)
+        await asyncio.gather(
+            ws_task,
+            position_task,
+            snapshot_task,
+            orderbook_snapshot_task,
+            return_exceptions=True,
+        )
 
     logger.info("trading: shutdown complete")
 

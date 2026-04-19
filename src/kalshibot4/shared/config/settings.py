@@ -12,6 +12,7 @@ Usage:
 
 from __future__ import annotations
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -41,6 +42,15 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     S3_BUCKET: str = "kalshibot4-dev"
     S3_ENDPOINT_URL: str = ""  # set to http://localhost:4566 for localstack dev-up
+    # Separate bucket for the 1Hz orderbook snapshot logger (Agent 2). If
+    # empty, the loop falls back to S3_BUCKET. Provisioned default mirrors
+    # the .env.local value populated on the trading host.
+    # Accept either ORDERBOOK_S3_BUCKET or the legacy KB4_ORDERBOOK_S3_BUCKET
+    # name that already exists on the trading host.
+    ORDERBOOK_S3_BUCKET: str = Field(
+        default="kalshibot4-orderbooks-569016464204",
+        validation_alias=AliasChoices("ORDERBOOK_S3_BUCKET", "KB4_ORDERBOOK_S3_BUCKET"),
+    )
 
     # --- Observability (NEW in KB4) ---
     PROMETHEUS_PUSHGATEWAY: str = "http://localhost:9091"

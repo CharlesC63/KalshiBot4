@@ -23,6 +23,7 @@ REPORTS_PREFIX = "reports/"
 RISK_STATE_PREFIX = "risk_state/"
 TRADE_HISTORY_PREFIX = "trade_history/"
 TRAINING_SAMPLES_PREFIX = "training_samples/"
+ORDERBOOK_SNAPSHOTS_PREFIX = "orderbook_snapshots/"
 
 ALPHA_WEIGHTS_KEY = f"{ALPHA_STORE_PREFIX}weights.json"
 
@@ -49,3 +50,13 @@ def training_sample(station: str, target: str, date: str) -> str:
 
 def training_sample_prefix(station: str, target: str) -> str:
     return f"{TRAINING_SAMPLES_PREFIX}{station}/{target}/"
+
+
+def orderbook_snapshot(day: str, ticker: str) -> str:
+    """Return the S3 key for a per-market daily orderbook parquet.
+
+    Layout: ``orderbook_snapshots/{YYYY-MM-DD}/{market_ticker}.parquet``.
+    One object per (day, ticker); 1Hz samples are appended via
+    read-modify-write by `S3Client.append_orderbook_snapshot`.
+    """
+    return f"{ORDERBOOK_SNAPSHOTS_PREFIX}{day}/{ticker}.parquet"
