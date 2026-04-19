@@ -1,0 +1,39 @@
+{
+  "baseline_id": "v1_stage1",
+  "by_station_target": {
+    "KNYC/max": {
+      "brier": 0.023241,
+      "crps": 0.800261
+    },
+    "KNYC/min": {
+      "brier": 0.004256,
+      "crps": 0.809181
+    }
+  },
+  "created_utc": "2026-04-19T05:32:00Z",
+  "date_range": [
+    "2023-06-01",
+    "2023-08-29"
+  ],
+  "fold_strategy": "walk_forward",
+  "overall": {
+    "bias": 0.436591,
+    "brier": 0.013749,
+    "crps": 0.804721,
+    "mae": 0.854014,
+    "n": 120,
+    "pit_chi2_pvalue": 0.0,
+    "pit_chi2_stat": 120.833333,
+    "sharpness": 2.741667
+  },
+  "source": "tiny_backtest.parquet fixture - PROVISIONAL, will be replaced by real 2yr backfill",
+  "stage": 1,
+  "station_filter": [
+    "KNYC"
+  ],
+  "tolerances": {
+    "brier_absolute": 0.02,
+    "crps_fractional": 0.05
+  }
+}
+
