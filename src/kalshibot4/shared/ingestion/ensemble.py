@@ -25,6 +25,7 @@ All temperatures are converted to Fahrenheit for consistency with Kalshi markets
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -422,14 +423,27 @@ def compute_grand_ensemble_pdf(
     # If we don't have enough members, pad with available data
     member_values = np.array(all_members, dtype=np.float64)
 
-    if len(member_values) == 0:
+    all_nan_branch = len(member_values) == 0
+    if all_nan_branch:
         logger.warning(f"No ensemble data for {valid_date}/{target}, returning empty PDF")
         member_values = np.array([np.nan])
 
-    mean = float(np.nanmean(member_values))
-    std = float(np.nanstd(member_values, ddof=1)) if len(member_values) > 1 else 0.0
-
-    percentiles = np.nanpercentile(member_values, [10, 25, 50, 75, 90])
+    # np.nanmean / np.nanpercentile emit 'Mean of empty slice' and
+    # 'All-NaN slice encountered' RuntimeWarnings when every input value
+    # is NaN — which is exactly the branch above. Suppress ONLY in that
+    # path so real numerical issues elsewhere still surface.
+    if all_nan_branch:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            mean = float(np.nanmean(member_values))
+            std = (
+                float(np.nanstd(member_values, ddof=1)) if len(member_values) > 1 else 0.0
+            )
+            percentiles = np.nanpercentile(member_values, [10, 25, 50, 75, 90])
+    else:
+        mean = float(np.nanmean(member_values))
+        std = float(np.nanstd(member_values, ddof=1)) if len(member_values) > 1 else 0.0
+        percentiles = np.nanpercentile(member_values, [10, 25, 50, 75, 90])
 
     # Closure over member_values for probability functions
     _members = member_values[~np.isnan(member_values)]
