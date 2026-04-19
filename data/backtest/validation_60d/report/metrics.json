@@ -1,0 +1,26 @@
+{
+  "by_station_target": {
+    "KNYC/max": {},
+    "KNYC/min": {},
+    "KLAX/max": {},
+    "KLAX/min": {}
+  },
+  "overall": {
+    "crps": NaN,
+    "bias": NaN,
+    "mae": NaN,
+    "sharpness": NaN,
+    "pit_chi2_stat": NaN,
+    "pit_chi2_pvalue": NaN,
+    "brier_scores": {
+      "32F": NaN,
+      "70F": NaN,
+      "75F": NaN,
+      "80F": NaN,
+      "85F": NaN,
+      "90F": NaN,
+      "95F": NaN
+    },
+    "n": 0
+  }
+}

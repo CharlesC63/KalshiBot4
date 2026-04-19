@@ -1,0 +1,9 @@
+# obs
+# argv: /usr/local/bin/python scripts/backtest/backfill_obs.py --stations KNYC,KLAX,KDEN --start 2024-07-01 --end 2024-08-29 --output data/backtest/validation_60d/obs/obs.parquet
+
+2026-04-19 05:38:14.361 | INFO     | __main__:fetch_station:87 - Fetching IEM ASOS for KNYC (2024-07-01 → 2024-08-29)
+2026-04-19 05:38:16.231 | INFO     | __main__:fetch_station:87 - Fetching IEM ASOS for KLAX (2024-07-01 → 2024-08-29)
+2026-04-19 05:38:16.303 | WARNING  | __main__:backfill_observations:198 - Failed to fetch KLAX from IEM: 429 Client Error: Too Many Requests for url: https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?station=KLAX&data=tmpf&year1=2024&month1=07&day1=01&year2=2024&month2=08&day2=29&tz=UTC&format=comma&latlon=no&missing=M&trace=T&direct=no
+2026-04-19 05:38:17.303 | INFO     | __main__:fetch_station:87 - Fetching IEM ASOS for KDEN (2024-07-01 → 2024-08-29)
+2026-04-19 05:38:17.380 | WARNING  | __main__:backfill_observations:198 - Failed to fetch KDEN from IEM: 429 Client Error: Too Many Requests for url: https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?station=KDEN&data=tmpf&year1=2024&month1=07&day1=01&year2=2024&month2=08&day2=29&tz=UTC&format=comma&latlon=no&missing=M&trace=T&direct=no
+2026-04-19 05:38:18.388 | INFO     | __main__:backfill_observations:208 - Saved 118 daily obs rows to data/backtest/validation_60d/obs/obs.parquet

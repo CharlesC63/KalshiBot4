@@ -53,6 +53,19 @@ Thumbs.db
 # Environment / secrets
 .env
 .env.local
+
+# Phase 1 exit-gate validation run (scripts/backtest/assemble_backtest_dataset.py).
+# Bulk per-source partitions are regenerated from live backfills; we keep
+# only the small summary artefacts checked in alongside VALIDATION_RESULTS.md.
+data/backtest/validation_60d/ensembles/
+data/backtest/validation_60d/obs/
+data/backtest/validation_60d/hf_asos/
+data/backtest/validation_60d/era5/
+data/backtest/validation_60d/nbm/
+data/backtest/validation_60d/goes/
+data/backtest/validation_60d/kalshi_historical/
+data/backtest/validation_60d/orchestrator.log
+data/backtest/validation_60d/consolidated_clean.parquet
 .env.*.local
 /secrets/
 keys/
