@@ -236,6 +236,31 @@ def aggregate_hourly_to_daily(
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Open-Meteo pressure-level name casing
+# ---------------------------------------------------------------------------
+
+# Our feature modules use lowercase ``hpa`` suffixes (``wind_speed_850hpa``)
+# as the canonical internal name. The Open-Meteo Historical-Forecast API
+# rejects those with HTTP 400 and requires the capitalised ``hPa`` form
+# (``wind_speed_850hPa``). We translate on the wire and translate back on
+# response parsing so parquet columns match the internal convention.
+
+
+def _to_open_meteo_name(variable: str) -> str:
+    """Translate internal ``*_<level>hpa`` names to Open-Meteo ``*_<level>hPa``."""
+    if "hpa" in variable and "hPa" not in variable:
+        return variable.replace("hpa", "hPa")
+    return variable
+
+
+def _from_open_meteo_name(variable: str) -> str:
+    """Inverse of :func:`_to_open_meteo_name` for response parsing."""
+    if "hPa" in variable:
+        return variable.replace("hPa", "hpa")
+    return variable
+
+
 def build_request_params(
     lat: float,
     lon: float,
@@ -245,11 +270,16 @@ def build_request_params(
     variables: list[str],
     api_key: str | None = None,
 ) -> dict[str, Any]:
-    """Build Open-Meteo Historical-Forecast request params for microclimate."""
+    """Build Open-Meteo Historical-Forecast request params for microclimate.
+
+    Internal pressure-level variable names (``*_850hpa``) are translated to
+    the Open-Meteo required casing (``*_850hPa``) on the wire.
+    """
+    api_variables = [_to_open_meteo_name(v) for v in variables]
     params: dict[str, Any] = {
         "latitude": lat,
         "longitude": lon,
-        "hourly": ",".join(variables),
+        "hourly": ",".join(api_variables),
         "models": model,
         "start_date": start,
         "end_date": end,
@@ -321,7 +351,18 @@ def payload_to_hourly_frame(payload: dict[str, Any], variables: list[str]) -> pd
     if not times:
         return pd.DataFrame(columns=variables)
     idx = pd.to_datetime(times)
-    cols = {var: hourly.get(var, [np.nan] * len(times)) for var in variables}
+    # Open-Meteo echoes the requested casing (``*_850hPa``). Look up each
+    # internal name under both spellings so old fixtures using the lowercase
+    # form keep working in tests.
+    cols = {}
+    for var in variables:
+        api_name = _to_open_meteo_name(var)
+        values = hourly.get(api_name)
+        if values is None:
+            values = hourly.get(var)
+        if values is None:
+            values = [np.nan] * len(times)
+        cols[var] = values
     df = pd.DataFrame(cols, index=idx)
     df.index.name = "valid_time_local"
     return df

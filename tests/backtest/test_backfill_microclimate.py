@@ -20,6 +20,8 @@ if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
 from scripts.backtest.backfill_microclimate import (  # noqa: E402
+    _from_open_meteo_name,
+    _to_open_meteo_name,
     aggregate_hourly_to_daily,
     aggregation_policy,
     backfill_microclimate,
@@ -29,6 +31,51 @@ from scripts.backtest.backfill_microclimate import (  # noqa: E402
     payload_to_hourly_frame,
     write_partitioned,
 )
+
+
+def test_to_open_meteo_name_translates_lowercase_hpa() -> None:
+    assert _to_open_meteo_name("wind_direction_850hpa") == "wind_direction_850hPa"
+    assert _to_open_meteo_name("wind_speed_700hpa") == "wind_speed_700hPa"
+    assert _to_open_meteo_name("temperature_925hpa") == "temperature_925hPa"
+    assert _to_open_meteo_name("relative_humidity_850hpa") == "relative_humidity_850hPa"
+
+
+def test_to_open_meteo_name_passes_through_non_pressure_vars() -> None:
+    assert _to_open_meteo_name("cloud_cover") == "cloud_cover"
+    assert _to_open_meteo_name("temperature_2m") == "temperature_2m"
+    assert _to_open_meteo_name("wind_speed_10m") == "wind_speed_10m"
+    # Idempotent on already-correct names.
+    assert _to_open_meteo_name("wind_direction_850hPa") == "wind_direction_850hPa"
+
+
+def test_from_open_meteo_name_inverse() -> None:
+    assert _from_open_meteo_name("wind_direction_850hPa") == "wind_direction_850hpa"
+    assert _from_open_meteo_name("cloud_cover") == "cloud_cover"
+
+
+def test_build_request_params_uses_api_casing_for_pressure_vars() -> None:
+    params = build_request_params(
+        lat=40.0,
+        lon=-74.0,
+        start="2024-08-01",
+        end="2024-08-02",
+        model="gfs_seamless",
+        variables=["cloud_cover", "wind_direction_850hpa", "temperature_700hpa"],
+    )
+    assert params["hourly"] == "cloud_cover,wind_direction_850hPa,temperature_700hPa"
+
+
+def test_payload_to_hourly_frame_accepts_api_casing() -> None:
+    payload = {
+        "hourly": {
+            "time": ["2024-08-01T00:00", "2024-08-01T01:00"],
+            "wind_direction_850hPa": [180.0, 200.0],
+            "cloud_cover": [50.0, 60.0],
+        }
+    }
+    df = payload_to_hourly_frame(payload, ["cloud_cover", "wind_direction_850hpa"])
+    assert list(df.columns) == ["cloud_cover", "wind_direction_850hpa"]
+    assert df["wind_direction_850hpa"].tolist() == [180.0, 200.0]
 
 # ---------------------------------------------------------------------------
 # 1. Aggregation policy dispatch
