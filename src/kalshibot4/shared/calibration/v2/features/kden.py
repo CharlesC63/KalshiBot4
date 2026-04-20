@@ -34,19 +34,25 @@ from collections.abc import Callable
 
 import numpy as np
 
+# NOTE on boundary_layer_height (BLH):
+# Open-Meteo's BLH archive has a contiguous data gap from 2024-04-19 through
+# 2024-09-01 (136/366 days NaN in our 1yr overlap-5 backfill). Any fold that
+# touches a NaN day triggers seasonal-only fallback in _slice_feature_data,
+# which cost KDEN its microclimate signal in PROVISIONAL_v0.5 (v0.3 parity
+# rather than genuine Stage 2). Until we have a clean >1yr BLH archive (or an
+# honest DOY-climatology imputer), drop BLH from the feature set. The
+# ``mixing_height_norm`` helper is retained below for restoration later.
 FEATURES: list[str] = [
     "wind_direction_700hpa",   # degrees
     "wind_speed_700hpa",       # m/s
     "temperature_700hpa",      # °C
     "temperature_850hpa",      # °C
     "relative_humidity_850hpa", # %
-    "boundary_layer_height",   # m
 ]
 
 FEATURE_ORDER: list[str] = [
     "downslope_index",
     "upslope_index",
-    "mixing_height_norm",
     "dcvz_proxy",
     "700_850_lapse_rate",
 ]
@@ -184,7 +190,8 @@ DERIVED: dict[str, Callable[..., np.ndarray]] = {
     "upslope_index": lambda d: upslope_index(
         d["wind_direction_700hpa"], d["wind_speed_700hpa"]
     ),
-    "mixing_height_norm": lambda d: mixing_height_norm(d["boundary_layer_height"]),
+    # ``mixing_height_norm`` temporarily removed pending BLH data-gap fix.
+    # "mixing_height_norm": lambda d: mixing_height_norm(d["boundary_layer_height"]),
     "dcvz_proxy": lambda d: dcvz_proxy(
         d["wind_direction_700hpa"],
         d["wind_speed_700hpa"],
