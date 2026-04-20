@@ -24,15 +24,32 @@ OMO 6HR MAX (preserved from KB3 — see `fetch_omo_6hr_max`):
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
-from zoneinfo import ZoneInfo
 
 import httpx
 import numpy as np
 from loguru import logger
 
 from kalshibot4.shared.config import settings
-from kalshibot4.shared.config.loaders import load_stations
+from kalshibot4.shared.ingestion.metar_utils import (
+    _get_lst_date,
+    _get_station_timezone,
+    _parse_omo_from_raw,
+    is_dst_active,
+)
 from kalshibot4.shared.models import MetarObs
+
+# Re-exported for back-compat: callers historically imported these from
+# `synoptic`. The canonical home is now `metar_utils` but the names remain
+# importable here until PR B removes this module entirely.
+__all__ = [
+    "_get_lst_date",
+    "_get_station_timezone",
+    "_parse_omo_from_raw",
+    "fetch_daily_max_min",
+    "fetch_omo_6hr_max",
+    "fetch_recent_metars",
+    "is_dst_active",
+]
 
 SYNOPTIC_BASE_URL = "https://api.synopticdata.com/v2"
 
@@ -60,10 +77,7 @@ def fetch_recent_metars(
         "token": settings.SYNOPTIC_TOKEN,
         "recent": str(hours_back * 60),
         "units": "english",
-        "vars": (
-            "air_temp,dew_point_temperature,wind_speed,"
-            "wind_direction,visibility,raw_metar"
-        ),
+        "vars": ("air_temp,dew_point_temperature,wind_speed,wind_direction,visibility,raw_metar"),
         "obtimezone": "utc",
     }
 
@@ -115,9 +129,7 @@ def _translate_timeseries_response(
         if temp_f is None:
             continue
         try:
-            obs_time = datetime.fromisoformat(
-                str(raw_time).replace("Z", "+00:00")
-            )
+            obs_time = datetime.fromisoformat(str(raw_time).replace("Z", "+00:00"))
             if obs_time.tzinfo is None:
                 obs_time = obs_time.replace(tzinfo=UTC)
 
@@ -182,22 +194,6 @@ def fetch_omo_6hr_max(
     return None
 
 
-def _parse_omo_from_raw(raw_metar: str) -> float | None:
-    """Pure parser: scan a raw METAR for the `1SNTTTT` remark and return °F."""
-    if not raw_metar:
-        return None
-    for part in raw_metar.split():
-        if len(part) == 5 and part[0] == "1" and part[1] in ("0", "1"):
-            try:
-                sign = 1 if part[1] == "0" else -1
-                temp_tenths_c = int(part[2:]) * sign
-                temp_c = temp_tenths_c / 10.0
-                return temp_c * 9.0 / 5.0 + 32.0
-            except ValueError:
-                continue
-    return None
-
-
 def fetch_daily_max_min(
     station_icao: str,
     target_date: date,
@@ -219,49 +215,10 @@ def fetch_daily_max_min(
         raise ValueError(f"No METAR observations available for {station_icao}")
 
     valid = [
-        obs for obs in observations
-        if _get_lst_date(obs.obs_time_utc, station_icao) == target_date
+        obs for obs in observations if _get_lst_date(obs.obs_time_utc, station_icao) == target_date
     ]
     if not valid:
-        raise ValueError(
-            f"No METAR observations for {station_icao} on {target_date} (LST)"
-        )
+        raise ValueError(f"No METAR observations for {station_icao} on {target_date} (LST)")
 
     temps = [obs.temp_f for obs in valid]
     return max(temps), min(temps)
-
-
-def is_dst_active(station_icao: str, utc_time: datetime) -> bool:
-    """Whether DST is active at a station's local time.
-
-    See module docstring for the NWS-CLI LST-boundary exploit this enables.
-    """
-    tz_name = _get_station_timezone(station_icao)
-    if tz_name is None:
-        return False
-    local_time = utc_time.astimezone(ZoneInfo(tz_name))
-    return bool(local_time.dst())
-
-
-def _get_lst_date(utc_time: datetime, station_icao: str) -> date:
-    """UTC → local-standard-time date (DST-ignored), matching NWS CLI day rollover."""
-    tz_name = _get_station_timezone(station_icao) or "America/New_York"
-    tz = ZoneInfo(tz_name)
-    # January is guaranteed non-DST for US timezones — gives standard offset.
-    jan_time = datetime(utc_time.year, 1, 15, tzinfo=UTC)
-    std_offset = jan_time.astimezone(tz).utcoffset()
-    if std_offset is None:
-        return utc_time.date()
-    lst_time = utc_time + std_offset
-    return lst_time.date()
-
-
-def _get_station_timezone(station_icao: str) -> str | None:
-    """Look up IANA timezone string for a station via `config/stations.yaml`."""
-    stations = load_stations()
-    entry = stations.get(station_icao)
-    if entry and entry.get("timezone"):
-        return str(entry["timezone"])
-    if station_icao and station_icao.startswith("K"):
-        return "America/New_York"
-    return None
