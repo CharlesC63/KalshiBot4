@@ -106,10 +106,36 @@ class SourceSpec:
 
 @dataclass
 class RunParams:
+    """Orchestrator run parameters.
+
+    Attributes
+    ----------
+    stations, start, end
+        Window + station list.
+    output_dir
+        Writable root where the consolidated parquet + assembly_report.json
+        land. Also the default root under which each backfill writes its
+        own subdir (``obs/``, ``ensembles/``, ...) — i.e. the input_root
+        for the subsequent consolidation step.
+    data_root
+        Optional override for the input root that the backfill
+        subprocesses write to, and that consolidation reads from. When
+        ``None`` (default), falls back to ``output_dir`` so the pre-flag
+        behaviour is preserved bit-for-bit. Setting this lets a single
+        assembler run target ``full_2yr/`` inputs while writing its
+        reports elsewhere.
+    """
+
     stations: list[str]
     start: str
     end: str
     output_dir: Path
+    data_root: Path | None = None
+
+    @property
+    def input_root(self) -> Path:
+        """Where per-source backfill outputs are expected to live."""
+        return self.data_root if self.data_root is not None else self.output_dir
 
 
 def _ensembles_argv(p: RunParams, out: Path) -> list[str]:
@@ -345,7 +371,11 @@ def build_plan(
         # Swap in the selected NBM script without mutating the module-level
         # SourceSpec (keeps SOURCES immutable across calls / tests).
         script_path = nbm_script if spec.name == "nbm" else spec.script
-        out_path = params.output_dir / spec.output_subpath
+        # Per-source outputs live under ``input_root`` so that a later
+        # consolidation run with the same ``--data-root`` can pick them
+        # up. When ``--data-root`` is not provided, ``input_root`` is
+        # identical to ``output_dir``, preserving the legacy behaviour.
+        out_path = params.input_root / spec.output_subpath
         entry: dict[str, Any] = {
             "name": spec.name,
             "script": script_path,
@@ -777,8 +807,33 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--end", required=True, help="YYYY-MM-DD (inclusive)")
     parser.add_argument(
         "--output-dir",
-        required=True,
-        help="Root directory under which each backfill writes to its own subdir.",
+        required=False,
+        default=None,
+        help=(
+            "Root directory under which each backfill writes to its own subdir. "
+            "If omitted, derived from --output-root, then --data-root."
+        ),
+    )
+    parser.add_argument(
+        "--data-root",
+        default=None,
+        help=(
+            "Input root for per-source parquet trees (obs/, ensembles/, era5/, "
+            "microclimate/, nbm/, gefs/). When set, each backfill subprocess "
+            "writes under this root and consolidation reads from it. Defaults "
+            "to --output-dir (i.e. pre-flag behaviour is preserved bit-for-bit "
+            "when --data-root is not specified)."
+        ),
+    )
+    parser.add_argument(
+        "--output-root",
+        default=None,
+        help=(
+            "Where the consolidated parquet + assembly_report.json + per-source "
+            "logs land. Defaults to --output-dir, else --data-root. Kept "
+            "separate from --data-root so a 2yr assembler run can write fresh "
+            "reports without touching the input tree."
+        ),
     )
     parser.add_argument(
         "--skip-live-if-cached",
@@ -817,14 +872,49 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _resolve_roots(
+    output_dir: str | None,
+    data_root: str | None,
+    output_root: str | None,
+) -> tuple[Path, Path | None]:
+    """Resolve the (output_dir, data_root) pair from the CLI triple.
+
+    Rules (documented in ``--help``):
+
+    * When all three are ``None``: raise — at least one writable root is
+      required (legacy behaviour when ``--output-dir`` was
+      ``required=True``).
+    * ``output_dir`` wins as the writable root if supplied; otherwise
+      falls back to ``output_root``, then ``data_root``.
+    * ``data_root`` is the optional override for the input root; it
+      remains ``None`` when not explicitly set, preserving the pre-flag
+      behaviour where ``input_root == output_dir``.
+    """
+    if output_dir is None and output_root is None and data_root is None:
+        raise SystemExit("At least one of --output-dir, --output-root, or --data-root must be set")
+
+    if output_dir is not None:
+        out_dir = Path(output_dir)
+    elif output_root is not None:
+        out_dir = Path(output_root)
+    else:
+        assert data_root is not None  # narrows type for mypy
+        out_dir = Path(data_root)
+
+    input_override = Path(data_root) if data_root is not None else None
+    return out_dir, input_override
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
 
+    out_dir, data_root = _resolve_roots(args.output_dir, args.data_root, args.output_root)
     params = RunParams(
         stations=[s.strip().upper() for s in args.stations.split(",") if s.strip()],
         start=args.start,
         end=args.end,
-        output_dir=Path(args.output_dir),
+        output_dir=out_dir,
+        data_root=data_root,
     )
     params.output_dir.mkdir(parents=True, exist_ok=True)
     log_dir = params.output_dir / "logs"
@@ -851,10 +941,13 @@ def main(argv: list[str] | None = None) -> int:
 
     per_source = execute_plan(plan, log_dir, per_source_timeout_s=args.per_source_timeout_s)
 
-    # Consolidate.
+    # Consolidate. We read from ``input_root`` (where the backfills wrote)
+    # and write the consolidated parquet to ``output_dir``. When
+    # ``--data-root`` is not supplied, both roots coincide — the legacy
+    # behaviour.
     consolidated_path = params.output_dir / "consolidated.parquet"
     merged, gaps = consolidate(
-        params.output_dir, params.stations, params.start, params.end
+        params.input_root, params.stations, params.start, params.end
     )
     merged.to_parquet(consolidated_path, index=False)
     logger.info(

@@ -55,6 +55,13 @@ class BacktestConfig:
     stage: int = 1
     offline: bool = False
     fixture_path: Path | None = None
+    # Optional override for the root directory that backfill outputs
+    # (obs/, ensembles/, microclimate/, ...) live under. When ``None``
+    # (default), stage runners use the legacy hardcoded
+    # ``data/backtest/full_1yr`` layout — bit-for-bit identical to the
+    # pre-PR-C behaviour. Set to ``Path("data/backtest/full_2yr")`` for
+    # the extended 2-year training window.
+    data_root: Path | None = None
     # String-annotated at runtime thanks to ``from __future__ import
     # annotations``; the TYPE_CHECKING block above satisfies static
     # analysis without forcing a gbm import at config-load time.
@@ -64,6 +71,8 @@ class BacktestConfig:
         self.output_dir = Path(self.output_dir)
         if self.fixture_path is not None:
             self.fixture_path = Path(self.fixture_path)
+        if self.data_root is not None:
+            self.data_root = Path(self.data_root)
         if self.fold_strategy not in {
             "walk_forward",
             "leave_one_year_out",
