@@ -247,18 +247,45 @@ def aggregate_hourly_to_daily(
 # response parsing so parquet columns match the internal convention.
 
 
+# Some canonical internal variable names do not exist verbatim in the
+# Open-Meteo Historical-Forecast API for the ``gfs_seamless`` model. For those
+# we alias to the closest populated API variable. The translation happens ONLY
+# in the backfill script; internal canonical names (used by feature modules)
+# are unchanged.
+#
+# Example: our canonical ``soil_temperature_0cm`` returns 200 OK with all
+# nulls from GFS-seamless, whereas ``soil_temperature_0_to_10cm`` returns
+# populated values. We request the populated variant and rename the response
+# column back to the canonical name.
+_OPEN_METEO_ALIASES: dict[str, str] = {
+    "soil_temperature_0cm": "soil_temperature_0_to_10cm",
+}
+_OPEN_METEO_ALIASES_INVERSE: dict[str, str] = {
+    v: k for k, v in _OPEN_METEO_ALIASES.items()
+}
+
+
 def _to_open_meteo_name(variable: str) -> str:
-    """Translate internal ``*_<level>hpa`` names to Open-Meteo ``*_<level>hPa``."""
-    if "hpa" in variable and "hPa" not in variable:
-        return variable.replace("hpa", "hPa")
-    return variable
+    """Translate internal names to Open-Meteo request names.
+
+    Applies two transforms in order:
+
+    1. Explicit aliases for variables whose canonical name differs from the
+       populated API variable (e.g. ``soil_temperature_0cm`` →
+       ``soil_temperature_0_to_10cm``).
+    2. ``*_<level>hpa`` → ``*_<level>hPa`` casing fix for pressure-level vars.
+    """
+    aliased = _OPEN_METEO_ALIASES.get(variable, variable)
+    if "hpa" in aliased and "hPa" not in aliased:
+        return aliased.replace("hpa", "hPa")
+    return aliased
 
 
 def _from_open_meteo_name(variable: str) -> str:
     """Inverse of :func:`_to_open_meteo_name` for response parsing."""
     if "hPa" in variable:
-        return variable.replace("hPa", "hpa")
-    return variable
+        variable = variable.replace("hPa", "hpa")
+    return _OPEN_METEO_ALIASES_INVERSE.get(variable, variable)
 
 
 def build_request_params(
