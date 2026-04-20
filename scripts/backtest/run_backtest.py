@@ -28,6 +28,15 @@ from scripts.backtest.config import BacktestConfig
 from scripts.backtest.folds import make_folds
 from scripts.backtest.metrics import crps_gaussian_batch
 
+# Default location of the partitioned microclimate covariate parquet tree
+# emitted by ``scripts/backtest/backfill_microclimate.py``. Override at test
+# time via ``load_microclimate_for_station(..., root=...)``.
+MICROCLIMATE_ROOT = Path("data/backtest/full_1yr/microclimate")
+
+# Stations that have already been logged with a "no microclimate data" warning
+# for this process (we only want to warn once per station, not per fold).
+_MICROCLIMATE_WARNED: set[str] = set()
+
 
 def _date_to_ordinal(dates: pd.Series) -> np.ndarray:
     """Convert ISO date strings to integer ordinals for fold generation."""
@@ -81,12 +90,87 @@ def run_stage_1(
     return np.array(mus), np.array(sigmas), family
 
 
+def load_microclimate_for_station(
+    station: str,
+    root: Path | None = None,
+) -> pd.DataFrame | None:
+    """Load the full per-station microclimate DataFrame, indexed by date.
+
+    Walks the ``station={ICAO}/year=YYYY/month=MM/data.parquet`` layout and
+    concatenates every shard. Returns ``None`` if the station directory is
+    missing or empty.
+
+    The resulting frame has a ``date`` string column (YYYY-MM-DD, local tz)
+    plus one column per raw Open-Meteo variable the feature module declares.
+    """
+    base = Path(root) if root is not None else MICROCLIMATE_ROOT
+    station_dir = base / f"station={station.upper()}"
+    if not station_dir.exists():
+        return None
+
+    shards = sorted(station_dir.glob("year=*/month=*/data.parquet"))
+    if not shards:
+        return None
+
+    frames = [pd.read_parquet(p) for p in shards]
+    df = pd.concat(frames, ignore_index=True)
+    if "date" not in df.columns:
+        return None
+    df = df.drop_duplicates(subset=["date"]).sort_values("date").reset_index(drop=True)
+    return df
+
+
+def _slice_feature_data(
+    station: str,
+    mc_df: pd.DataFrame | None,
+    dates: pd.Series,
+) -> dict[str, np.ndarray] | None:
+    """Build the ``feature_data`` dict expected by ``fit_microclimate``.
+
+    Returns ``None`` if the microclimate frame is missing, the station has
+    no feature module, or any requested date is absent from the shard. The
+    ``None`` case triggers the existing seasonal-only fallback inside
+    ``fit_microclimate``.
+    """
+    from kalshibot4.shared.calibration.v2.features import get_open_meteo_variables
+
+    variables = get_open_meteo_variables(station)
+    if not variables:
+        return None
+    if mc_df is None or mc_df.empty:
+        return None
+
+    requested = [str(pd.Timestamp(d).strftime("%Y-%m-%d")) for d in dates]
+    indexed = mc_df.set_index("date")
+    if any(d not in indexed.index for d in requested):
+        return None
+
+    sliced = indexed.loc[requested]
+    out: dict[str, np.ndarray] = {}
+    for var in variables:
+        if var not in sliced.columns:
+            return None
+        arr = np.asarray(sliced[var].values, dtype=np.float64)
+        if np.any(np.isnan(arr)):
+            return None
+        out[var] = arr
+    return out
+
+
 def run_stage_2(
     train_idx: np.ndarray,
     test_idx: np.ndarray,
     df: pd.DataFrame,
+    microclimate_root: Path | None = None,
 ) -> tuple[np.ndarray, np.ndarray, str]:
-    """Fit Stage 2 Microclimate EMOS (falls back to seasonal for non-overlap stations)."""
+    """Fit Stage 2 Microclimate EMOS (falls back to seasonal for non-overlap stations).
+
+    If a microclimate parquet exists under ``microclimate_root`` (default
+    ``MICROCLIMATE_ROOT``) for this station **and** covers every train+test
+    date, covariates are passed into ``fit_microclimate`` and
+    ``predict_microclimate``. Otherwise we silently fall back to Stage 1
+    (seasonal-only), logging one warning per station per process.
+    """
     from kalshibot4.shared.calibration.v2.microclimate import (
         fit_microclimate,
         predict_microclimate,
@@ -96,6 +180,18 @@ def run_stage_2(
     test = df.iloc[test_idx]
     station = df["station"].iloc[0] if "station" in df.columns else ""
 
+    mc_df = load_microclimate_for_station(station, root=microclimate_root)
+    train_feature_data = _slice_feature_data(station, mc_df, train["date"])
+    test_feature_data = _slice_feature_data(station, mc_df, test["date"])
+
+    if train_feature_data is None and station and station not in _MICROCLIMATE_WARNED:
+        _MICROCLIMATE_WARNED.add(station)
+        logger.warning(
+            "Stage 2: no microclimate covariates for {} — falling back to "
+            "seasonal-only (Stage 1).",
+            station,
+        )
+
     try:
         params = fit_microclimate(
             ensemble_mean=train["ensemble_mean"].values,
@@ -103,7 +199,7 @@ def run_stage_2(
             doy=_date_to_doy(train["date"]),
             observations=train["obs"].values,
             station=station,
-            feature_data=None,  # no extra covariates in offline mode
+            feature_data=train_feature_data,
             target=df["target"].iloc[0] if "target" in df.columns else "",
         )
     except ValueError as exc:
@@ -113,10 +209,22 @@ def run_stage_2(
 
     mus, sigmas = [], []
     test_doy = _date_to_doy(test["date"])
-    for mu_e, sig_e, doy_i in zip(
-        test["ensemble_mean"].values, test["ensemble_std"].values, test_doy, strict=False
-    ):
-        mu, sigma = predict_microclimate(float(mu_e), float(sig_e), int(doy_i), params)
+    test_iter = zip(
+        test["ensemble_mean"].values,
+        test["ensemble_std"].values,
+        test_doy,
+        strict=False,
+    )
+    for i, (mu_e, sig_e, doy_i) in enumerate(test_iter):
+        # ``predict_microclimate`` expects a per-row dict of length-1 arrays.
+        # Looping row-by-row is simpler than batching; correctness beats speed
+        # for the backtest harness.
+        per_row: dict[str, np.ndarray] | None = None
+        if test_feature_data is not None:
+            per_row = {k: v[i : i + 1] for k, v in test_feature_data.items()}
+        mu, sigma = predict_microclimate(
+            float(mu_e), float(sig_e), int(doy_i), params, feature_data=per_row
+        )
         mus.append(mu)
         sigmas.append(sigma)
     family = getattr(params, "distribution_family", "gaussian") or "gaussian"
