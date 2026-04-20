@@ -77,6 +77,48 @@ def test_payload_to_hourly_frame_accepts_api_casing() -> None:
     assert list(df.columns) == ["cloud_cover", "wind_direction_850hpa"]
     assert df["wind_direction_850hpa"].tolist() == [180.0, 200.0]
 
+
+def test_to_open_meteo_name_aliases_soil_temperature_0cm() -> None:
+    # GFS-seamless returns 100% nulls for ``soil_temperature_0cm`` but
+    # populated values for ``soil_temperature_0_to_10cm``. Verify the alias.
+    assert _to_open_meteo_name("soil_temperature_0cm") == "soil_temperature_0_to_10cm"
+
+
+def test_from_open_meteo_name_reverses_soil_temperature_alias() -> None:
+    assert _from_open_meteo_name("soil_temperature_0_to_10cm") == "soil_temperature_0cm"
+
+
+def test_build_request_params_sends_aliased_soil_temperature() -> None:
+    params = build_request_params(
+        lat=41.786,
+        lon=-87.752,
+        start="2024-06-01",
+        end="2024-06-02",
+        model="gfs_seamless",
+        variables=["temperature_2m", "soil_temperature_0cm"],
+    )
+    # The wire name must be the populated variant, not the canonical name.
+    hourly_param = params["hourly"]
+    assert "soil_temperature_0_to_10cm" in hourly_param
+    assert "soil_temperature_0cm," not in hourly_param  # canonical not on wire
+    assert not hourly_param.endswith("soil_temperature_0cm")
+
+
+def test_payload_to_hourly_frame_renames_aliased_soil_temperature_back() -> None:
+    # API returns the aliased name; parquet column must be the canonical name.
+    payload = {
+        "hourly": {
+            "time": ["2024-06-01T00:00", "2024-06-01T01:00"],
+            "temperature_2m": [20.0, 19.5],
+            "soil_temperature_0_to_10cm": [24.7, 24.1],
+        }
+    }
+    df = payload_to_hourly_frame(
+        payload, ["temperature_2m", "soil_temperature_0cm"]
+    )
+    assert list(df.columns) == ["temperature_2m", "soil_temperature_0cm"]
+    assert df["soil_temperature_0cm"].tolist() == [24.7, 24.1]
+
 # ---------------------------------------------------------------------------
 # 1. Aggregation policy dispatch
 # ---------------------------------------------------------------------------
