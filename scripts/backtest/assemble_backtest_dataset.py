@@ -164,19 +164,6 @@ def _obs_argv(p: RunParams, out: Path) -> list[str]:
     ]
 
 
-def _hf_asos_argv(p: RunParams, out: Path) -> list[str]:
-    return [
-        "--stations",
-        ",".join(p.stations),
-        "--start",
-        p.start,
-        "--end",
-        p.end,
-        "--out",
-        str(out),
-    ]
-
-
 def _era5_argv(p: RunParams, out: Path) -> list[str]:
     return [
         "--stations",
@@ -246,14 +233,6 @@ SOURCES: list[SourceSpec] = [
         output_kind="file",
         output_subpath="obs/obs.parquet",
         build_argv=_obs_argv,
-    ),
-    SourceSpec(
-        name="hf_asos",
-        script="scripts/backtest/backfill_hf_asos.py",
-        output_kind="dir",
-        output_subpath="hf_asos",
-        build_argv=_hf_asos_argv,
-        required_env=["SYNOPTIC_TOKEN"],
     ),
     SourceSpec(
         name="era5",
@@ -845,7 +824,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--only",
         default=None,
         help="Comma-separated subset of sources to run "
-        "(ensembles,obs,hf_asos,era5,nbm,goes,kalshi_historical).",
+        "(ensembles,obs,era5,nbm,goes,kalshi_historical).",
     )
     parser.add_argument(
         "--dry-run",

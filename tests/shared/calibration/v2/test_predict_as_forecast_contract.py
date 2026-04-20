@@ -224,7 +224,7 @@ class TestPredictGBMAsForecast:
 # --------------------------------------------------------------------------- #
 # predict_per_regime_as_forecast                                              #
 # --------------------------------------------------------------------------- #
-_SYNOPTIC_STATE = {"wind_direction_700hpa": 270.0, "wind_speed_700hpa": 10.0}
+_METAR_STATE = {"wind_direction_700hpa": 270.0, "wind_speed_700hpa": 10.0}
 
 
 class TestPredictPerRegimeAsForecast:
@@ -239,7 +239,7 @@ class TestPredictPerRegimeAsForecast:
             ensemble_mean=_EVAL_MU,
             ensemble_std=_EVAL_SIG,
             doy=_EVAL_DOY,
-            synoptic_state=_SYNOPTIC_STATE,
+            metar_state=_METAR_STATE,
             params_by_regime=self._params_by_regime(),
             station="KDEN",
         )
@@ -251,7 +251,7 @@ class TestPredictPerRegimeAsForecast:
             ensemble_mean=_EVAL_MU,
             ensemble_std=_EVAL_SIG,
             doy=_EVAL_DOY,
-            synoptic_state=_SYNOPTIC_STATE,
+            metar_state=_METAR_STATE,
             params_by_regime=params,
             station="KDEN",
         )
@@ -259,7 +259,7 @@ class TestPredictPerRegimeAsForecast:
             ensemble_mean=_EVAL_MU,
             ensemble_std=_EVAL_SIG,
             doy=_EVAL_DOY,
-            synoptic_state=_SYNOPTIC_STATE,
+            metar_state=_METAR_STATE,
             params_by_regime=params,
             station="KDEN",
         )
@@ -275,7 +275,7 @@ class TestPredictPerRegimeAsForecast:
                 ensemble_mean=_EVAL_MU,
                 ensemble_std=_EVAL_SIG,
                 doy=_EVAL_DOY,
-                synoptic_state=_SYNOPTIC_STATE,
+                metar_state=_METAR_STATE,
                 params_by_regime=broken,
                 station="KDEN",
             )
@@ -284,7 +284,7 @@ class TestPredictPerRegimeAsForecast:
                 ensemble_mean=_EVAL_MU,
                 ensemble_std=_EVAL_SIG,
                 doy=_EVAL_DOY,
-                synoptic_state=_SYNOPTIC_STATE,
+                metar_state=_METAR_STATE,
                 params_by_regime=broken,
                 station="KDEN",
             )

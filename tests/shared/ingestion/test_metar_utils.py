@@ -1,9 +1,7 @@
 """Unit tests for `kalshibot4.shared.ingestion.metar_utils`.
 
-These helpers were extracted from `synoptic.py` in PR A. We copy a minimal
-subset of the originally-Synoptic-located tests here to prove the move was
-behaviour-preserving; the full suite still lives in `test_synoptic.py` and
-exercises the re-exported names.
+Covers the shared METAR text-parsing and DST/LST helpers used by the
+NWS aviationweather client.
 """
 
 from __future__ import annotations

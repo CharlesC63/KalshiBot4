@@ -10,14 +10,14 @@ cold side of the lake-breeze front.
 The ``lake_breeze_probability`` function returns a [0,1] gate that is active
 when:
   - 925 hPa wind is from 030°–110° (lake-to-land direction)
-  - 925 hPa wind speed is weak (< 15 kt synoptic flow)
+  - 925 hPa wind speed is weak (< 15 kt large-scale flow)
   - Valid hour is between 18–21 UTC (peak sea-breeze heating window)
   - land–lake thermal contrast is positive (land warmer than lake)
 
 References
 ----------
 Laird et al. (2001) "Lake Michigan Lake Breezes: Climatology, Local Forcing,
-    and Synoptic Environment." J. Applied Meteorology 40, 409-424.
+    and Large-Scale Environment." J. Applied Meteorology 40, 409-424.
 """
 
 from __future__ import annotations
@@ -46,8 +46,8 @@ def _wind_in_lake_sector(wind_dir: np.ndarray) -> np.ndarray:
     return ((wd >= 30.0) & (wd <= 110.0)).astype(np.float64)
 
 
-def _weak_synoptic(wind_speed_ms: np.ndarray, threshold_ms: float = 7.5) -> np.ndarray:
-    """Boolean mask: 925 hPa wind speed below synoptic threshold (~15 kt)."""
+def _weak_large_scale_flow(wind_speed_ms: np.ndarray, threshold_ms: float = 7.5) -> np.ndarray:
+    """Boolean mask: 925 hPa wind speed below large-scale-flow threshold (~15 kt)."""
     return (np.asarray(wind_speed_ms, dtype=np.float64) < threshold_ms).astype(np.float64)
 
 
@@ -62,7 +62,7 @@ def lake_breeze_probability(
     Returns a [0,1] continuous probability that a lake breeze is active.
     All four conditions must be met for a high probability:
       - Wind from 030°–110°
-      - Weak synoptic flow (< 7.5 m/s at 925 hPa)
+      - Weak large-scale flow (< 7.5 m/s at 925 hPa)
       - Valid hour 18–21 UTC
       - Positive land–lake thermal contrast (land warmer)
 
@@ -76,7 +76,7 @@ def lake_breeze_probability(
         Probability in [0, 1], shape (N,).
     """
     direction_gate = _wind_in_lake_sector(wind_dir_925)
-    speed_gate = _weak_synoptic(wind_speed_925)
+    speed_gate = _weak_large_scale_flow(wind_speed_925)
     hour_arr = np.asarray(hour_utc, dtype=np.float64)
     time_gate = ((hour_arr >= 18) & (hour_arr <= 21)).astype(np.float64)
     contrast_arr = np.asarray(land_lake_thermal_contrast, dtype=np.float64)

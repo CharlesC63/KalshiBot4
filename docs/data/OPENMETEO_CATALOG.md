@@ -335,7 +335,7 @@ KB4's training target is **daily maximum 2 m temperature** at NYC-area stations 
 4. **Extended `/v1/forecast` variable pull — add cloud-cover / radiation / dew-point / wind-direction at inference time**
    - Variables: `cloud_cover`, `cloud_cover_low`, `shortwave_radiation`, `direct_radiation`, `diffuse_radiation`, `dew_point_2m`, `relative_humidity_2m`, `wind_direction_10m`, `pressure_msl` — all flagged in the brief but not in the current request payload (which fetches only `temperature_2m`).
    - Use: live inference.
-   - Rationale: Zero extra HTTP calls — just expand the `hourly=` query string. Unlocks the full feature set in the brief (marine-layer proxy, surface heating driver, synoptic regime, heat-index inputs).
+   - Rationale: Zero extra HTTP calls — just expand the `hourly=` query string. Unlocks the full feature set in the brief (marine-layer proxy, surface heating driver, large-scale atmospheric regime, heat-index inputs).
 
 5. **Marine API — SST at 40.55 N, 73.9 W for sea-breeze days**
    - Variables: `sea_surface_temperature`, `wave_height`, `wind_wave_direction` at a point just offshore of JFK.

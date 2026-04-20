@@ -124,12 +124,12 @@ class TestPredictPerRegimeSnapshot:
     def test_returns_tuple_of_three(self):
         mu_ens, sig_ens, doy, obs, labels = _regime_training()
         result = fit_per_regime(mu_ens, sig_ens, doy, obs, labels, station="KDEN")
-        synoptic_state = {"wind_direction_700hpa": 270.0, "wind_speed_700hpa": 10.0}
+        metar_state = {"wind_direction_700hpa": 270.0, "wind_speed_700hpa": 10.0}
         out = predict_per_regime(
             ensemble_mean=_EVAL_MU,
             ensemble_std=_EVAL_SIG,
             doy=_EVAL_DOY,
-            synoptic_state=synoptic_state,
+            metar_state=metar_state,
             params_by_regime=result,
             station="KDEN",
         )

@@ -1,16 +1,14 @@
-"""NWS aviationweather.gov METAR client — replacement for Synoptic.
+"""NWS aviationweather.gov METAR client.
 
 Uses the public aviationweather.gov data API. No auth required. The endpoint
 accepts a comma-separated list of ICAO ids, so we batch all configured
 stations into a single request per cycle (see `fetch_recent_metars_batch`).
 
-Temperatures in the NWS response are in °C — we convert to °F here so the
-`MetarObs` shape stays bit-for-bit compatible with what Synoptic produced
-under `units=english`.
+Temperatures in the NWS response are in °C — we convert to °F here so
+`MetarObs` exposes °F consistently.
 
 Provider-agnostic helpers (`_parse_omo_from_raw`, `_get_lst_date`,
-`is_dst_active`, `_get_station_timezone`) live in `metar_utils` and are
-shared between this client and the legacy Synoptic client.
+`is_dst_active`, `_get_station_timezone`) live in `metar_utils`.
 """
 
 from __future__ import annotations
@@ -49,8 +47,8 @@ def fetch_recent_metars(
 ) -> list[MetarObs]:
     """Fetch recent METAR observations for a single station via NWS.
 
-    Thin wrapper around `fetch_recent_metars_batch` for call-site parity with
-    the Synoptic client. Returned list is sorted newest-first.
+    Thin wrapper around `fetch_recent_metars_batch`.
+    Returned list is sorted newest-first.
     """
     batch = fetch_recent_metars_batch([station_icao], hours_back=hours_back, client=client)
     return batch.get(station_icao, [])
@@ -162,16 +160,15 @@ def _fetch_with_retries(
 def _translate_nws_response(records: list[dict]) -> list[MetarObs]:
     """Pure translation: NWS METAR JSON records → list[MetarObs].
 
-    NWS temps/dewpoints are in °C; we convert to °F to match the
-    Synoptic-era contract. Missing dewpoints become ``np.nan`` (not ``None``)
+    NWS temps/dewpoints are in °C; we convert to °F so `MetarObs` exposes
+    consistent units. Missing dewpoints become ``np.nan`` (not ``None``)
     because `MetarObs.dewpoint_f` is typed ``float``.
     """
     out: list[MetarObs] = []
     for rec in records:
         temp_c = _float_or_none(rec.get("temp"))
         if temp_c is None:
-            # Skip rows missing the primary temperature reading — matches the
-            # Synoptic translator, which also requires ``air_temp`` present.
+            # Skip rows missing the primary temperature reading.
             continue
 
         icao = rec.get("icaoId") or ""
@@ -284,9 +281,8 @@ def fetch_omo_6hr_max(
 ) -> float | None:
     """Fetch the 6-hour observed max from METAR `1SNTTTT` remarks.
 
-    Same contract as the Synoptic version: scans the most recent ~8h of raw
-    METARs for the first record carrying the `1SNTTTT` group and returns the
-    decoded °F value (or ``None``).
+    Scans the most recent ~8h of raw METARs for the first record carrying
+    the `1SNTTTT` group and returns the decoded °F value (or ``None``).
     """
     observations = fetch_recent_metars(station_icao, hours_back=8)
     for obs in observations:

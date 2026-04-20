@@ -29,10 +29,10 @@
 | [#8](https://github.com/CharlesC63/KalshiBot4/issues/8) | LightGBM 'X does not have valid feature names' warning | bug (cosmetic) | 0 |
 | [#9](https://github.com/CharlesC63/KalshiBot4/issues/9) | Seasonal EMOS silently clips to bounds | enhancement | 1 |
 | [#10](https://github.com/CharlesC63/KalshiBot4/issues/10) | test_on_fill date-dependent flake | bug (test) | 0 |
-| [#11](https://github.com/CharlesC63/KalshiBot4/issues/11) | Synoptic HF-ASOS as backtest data source | enhancement (high) | **1** |
+| ~~[#11](https://github.com/CharlesC63/KalshiBot4/issues/11)~~ | ~~Synoptic HF-ASOS as backtest data source~~ — **removed** (see PR B "chore(ingestion): remove Synoptic completely") | — | — |
 | [#12](https://github.com/CharlesC63/KalshiBot4/issues/12) | Maximalist data pipeline (ERA5, NBM, GOES, Kalshi historical + feed) | enhancement (high) | **1** |
 
-No single issue is closed yet. The two calibration gates that currently block honest measurement are **#4 (metrics correctness)** and **#11 + #12 (data coverage)**. Everything else fits around those.
+No single issue is closed yet. The calibration gate that currently blocks honest measurement is **#4 (metrics correctness)**, alongside **#12 (data coverage)**. Everything else fits around those. Issue #11 has been removed from scope; the Synoptic HF-ASOS dependency is gone and settlement truth now comes exclusively from ISD hourly obs.
 
 ---
 
@@ -75,16 +75,9 @@ The program splits into 6 phases. Phase 0 is pure hygiene. Phases 1–5 map to t
 
 Seasonal EMOS bound-clip warning. Post-fit check emitting loguru WARNING when any coefficient is within 1% of its bound. Catches silent miscalibration from misconfigured configs or data bugs. Bundle into the same PR as #4 since both are calibration-library correctness fixes.
 
-#### 1.3 — #11 Synoptic HF-ASOS backfill (Week 1–2, ~4 days)
+#### 1.3 — ~~#11 Synoptic HF-ASOS backfill~~ (REMOVED)
 
-All three tasks in the issue:
-- `backfill_hf_asos.py` with rate-limit-aware batched pulls
-- Short-lead (0–3h) CRPS metric in `compute_metrics.py`
-- `--settlement-truth {hf_asos, iem_asos, auto}` flag in `simulate_pnl.py`
-
-This unlocks honest Stage 2 acceptance gating for KMDW/KLAX/KDEN whose microclimate phenomena are sub-hourly. Also unlocks Stage 5 evaluation because non-Gaussian tail behavior manifests at sub-hourly resolution.
-
-**Acceptance:** backfill pulls 2021–2025 for all 15 stations; HTML report shows populated short-lead CRPS block; P&L sim default settlement is `auto`.
+This work item has been dropped. PR B (`chore(ingestion): remove Synoptic completely`) deleted the Synoptic client, the HF-ASOS backfill script, and the short-lead CRPS / multi-source settlement-truth plumbing. Settlement truth is now always ISD hourly max/min via `backfill_obs.py` + `resolve_settlement_truth(source="iem_asos" | "auto")`.
 
 #### 1.4 — #12 umbrella (Weeks 1–3, parallel-izable)
 
@@ -99,16 +92,16 @@ Five sub-tasks, each an independent PR:
 **Sequencing inside Phase 1:**
 
 ```
-Week 1: #4 + #9 (bundled PR) → Task A (ERA5) + Task B (NBM) in parallel → #11 (HF-ASOS)
+Week 1: #4 + #9 (bundled PR) → Task A (ERA5) + Task B (NBM) in parallel
 Week 2: Task D (Kalshi historical) → Task E (Kalshi orderbook)
 Week 3: Task C (GOES KLAX) — optional, can slip to Phase 2
 ```
 
 **Phase 1 exit gate (hard requirement for Phase 2):**
 
-- All of #2, #3, #4, #8, #9, #10, #11 closed
+- All of #2, #3, #4, #8, #9, #10 closed (#11 was removed from scope — see PR B)
 - #12 Tasks A, B, D, E closed (C can remain open if Stage 2 KLAX not yet started)
-- Backtest HTML report renders CRPSS, Brier-at-strike, short-lead CRPS, PIT, reliability diagrams, P&L curve — all populated with real data from a minimum 2-year backfill
+- Backtest HTML report renders CRPSS, Brier-at-strike, PIT, reliability diagrams, P&L curve — all populated with real data from a minimum 2-year backfill
 - CI nightly regression job wired (`scripts/backtest/ci_check.py`) against frozen 2023–2024 holdout
 - **Honest v1 baseline numbers recorded** — this is the anchor. Every future stage's skill is measured against these numbers.
 
@@ -148,10 +141,10 @@ Week 3: Task C (GOES KLAX) — optional, can slip to Phase 2
 
 **Work items:**
 
-- **Run Stage 2 backtest city-by-city** with ERA5 upper-air covariates and HF-ASOS truth
+- **Run Stage 2 backtest city-by-city** with ERA5 upper-air covariates and ISD hourly truth
 - **Promote city-by-city**, not all at once. Order by expected gain × confidence:
   1. KDEN (downslope is the clearest regime-based signal; ERA5 700mb wind is clean)
-  2. KMDW (lake-breeze gate well-defined; HF-ASOS critical for onset detection)
+  2. KMDW (lake-breeze gate well-defined; ISD hourly obs used for onset detection)
   3. KLAX (needs GOES satellite data for best results — if Task C slipped, use ensemble 925hPa proxy as v1)
   4. KMIA (sea-breeze convergence; most complex feature spec)
   5. KNYC (UHI modulation; weakest signal, tightest strike distribution — hardest to show gain)

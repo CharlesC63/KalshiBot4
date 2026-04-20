@@ -54,7 +54,7 @@ AGENT_TASK_DURATION_SECONDS = Histogram(
 INGESTION_FETCH_TOTAL = Counter(
     "kb4_ingestion_fetch_total",
     "External fetches by source and outcome.",
-    ["source", "outcome"],  # source=open_meteo|synoptic|nws; outcome=ok|error|empty
+    ["source", "outcome"],  # source=open_meteo|nws; outcome=ok|error|empty
 )
 INGESTION_STALE_SECONDS = Gauge(
     "kb4_ingestion_stale_seconds",

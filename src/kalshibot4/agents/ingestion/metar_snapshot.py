@@ -5,8 +5,7 @@ aviationweather.gov request, then fan out per-station Redis writes to
 `metar:{station}` (TTL ~10 min). Failures are logged + counted but never
 raised; a stale METAR key is preferable to a crashed loop.
 
-PR A (this change): swapped off Synoptic. The Prometheus `source` label
-moved from ``"synoptic"`` → ``"nws"`` — a deliberate metric rename.
+The Prometheus `source` label is ``"nws"``.
 """
 
 from __future__ import annotations
