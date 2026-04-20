@@ -1,8 +1,12 @@
-"""Agent 1 — Synoptic METAR snapshot.
+"""Agent 1 — NWS aviationweather METAR snapshot.
 
-Per-station: fetch recent METARs via Synoptic, write the list to Redis key
+Per cycle: batch-fetch recent METARs for every station in a single NWS
+aviationweather.gov request, then fan out per-station Redis writes to
 `metar:{station}` (TTL ~10 min). Failures are logged + counted but never
 raised; a stale METAR key is preferable to a crashed loop.
+
+PR A (this change): swapped off Synoptic. The Prometheus `source` label
+moved from ``"synoptic"`` → ``"nws"`` — a deliberate metric rename.
 """
 
 from __future__ import annotations
@@ -12,7 +16,7 @@ import asyncio
 from loguru import logger
 
 from kalshibot4.shared.config.loaders import load_stations
-from kalshibot4.shared.ingestion.synoptic import fetch_recent_metars
+from kalshibot4.shared.ingestion.nws_metar import fetch_recent_metars_batch
 from kalshibot4.shared.metrics.prometheus import (
     INGESTION_FETCH_TOTAL,
     record_error,
@@ -20,22 +24,24 @@ from kalshibot4.shared.metrics.prometheus import (
 from kalshibot4.shared.models import MetarObs
 from kalshibot4.shared.redis.client import RedisClient
 
+_SOURCE = "nws"
 
-def _fetch_one_station_sync(station_icao: str, hours_back: int) -> list[MetarObs]:
+
+def _fetch_all_stations_sync(stations: list[str], hours_back: int) -> dict[str, list[MetarObs]]:
+    """Batch-fetch wrapper: one NWS call for every configured station."""
     try:
-        obs = fetch_recent_metars(station_icao, hours_back=hours_back)
+        batch = fetch_recent_metars_batch(stations, hours_back=hours_back)
     except Exception as exc:
-        logger.error(f"Synoptic fetch failed for {station_icao}: {exc}")
-        INGESTION_FETCH_TOTAL.labels(source="synoptic", outcome="error").inc()
-        record_error(agent="ingestion", source="synoptic")
-        return []
+        logger.error(f"NWS METAR batch fetch failed: {exc}")
+        INGESTION_FETCH_TOTAL.labels(source=_SOURCE, outcome="error").inc()
+        record_error(agent="ingestion", source=_SOURCE)
+        return {station: [] for station in stations}
 
-    if not obs:
-        INGESTION_FETCH_TOTAL.labels(source="synoptic", outcome="empty").inc()
-        return []
-
-    INGESTION_FETCH_TOTAL.labels(source="synoptic", outcome="ok").inc()
-    return obs
+    for station in stations:
+        obs = batch.get(station, [])
+        outcome = "ok" if obs else "empty"
+        INGESTION_FETCH_TOTAL.labels(source=_SOURCE, outcome=outcome).inc()
+    return batch
 
 
 async def snapshot_all_stations(
@@ -47,28 +53,37 @@ async def snapshot_all_stations(
 ) -> dict[str, int]:
     """Fetch + write METAR snapshots for every station.
 
+    A single NWS batch call replaces per-station HTTP fan-out; the
+    `max_concurrency` semaphore now bounds Redis writes.
+
     Returns a mapping `{station: n_observations_written}`.
     """
     if stations is None:
         stations = list(load_stations().keys())
 
+    batch = await asyncio.to_thread(_fetch_all_stations_sync, stations, hours_back)
+
     semaphore = asyncio.Semaphore(max_concurrency)
 
-    async def _bounded(station: str) -> tuple[str, list[MetarObs]]:
+    async def _bounded_write(station: str, obs: list[MetarObs]) -> None:
         async with semaphore:
-            obs = await asyncio.to_thread(_fetch_one_station_sync, station, hours_back)
-        return station, obs
-
-    pairs = await asyncio.gather(*(_bounded(s) for s in stations))
-    counts: dict[str, int] = {}
-    for station, obs in pairs:
-        counts[station] = len(obs)
-        if obs:
             try:
                 await asyncio.to_thread(rc.set_metar_history, station, obs)
             except Exception as exc:
                 logger.error(f"Redis set_metar_history failed for {station}: {exc}")
                 record_error(agent="ingestion", source="redis")
+
+    counts: dict[str, int] = {}
+    write_tasks = []
+    for station in stations:
+        obs = batch.get(station, [])
+        counts[station] = len(obs)
+        if obs:
+            write_tasks.append(_bounded_write(station, obs))
+
+    if write_tasks:
+        await asyncio.gather(*write_tasks)
+
     logger.info(f"METAR snapshot cycle complete: {counts}")
     return counts
 
