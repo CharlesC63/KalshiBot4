@@ -72,11 +72,10 @@ def test_plan_output_dry_run(
 
     captured = capsys.readouterr().out
     assert "=== assemble_backtest_dataset.py plan ===" in captured
-    # All 7 canonical sources appear, in order.
+    # All 6 canonical sources appear, in order.
     expected = [
         "ensembles",
         "obs",
-        "hf_asos",
         "era5",
         "nbm",
         "goes",
@@ -99,7 +98,7 @@ def test_only_filter_limits_sources(tmp_path: Path) -> None:
     actions = {entry["name"]: entry["action"] for entry in plan}
     assert actions["ensembles"] == "execute"
     assert actions["obs"] == "execute"
-    for name in ("hf_asos", "era5", "nbm", "goes", "kalshi_historical"):
+    for name in ("era5", "nbm", "goes", "kalshi_historical"):
         assert actions[name] == "skip:only"
 
 
@@ -220,7 +219,7 @@ def test_report_json_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     _seed_daily_parquets(tmp_path)
     # Create sentinel parquets for every source so the orchestrator marks
     # them as cached (no subprocess needed, no env var check triggered).
-    for sub in ("hf_asos", "era5", "nbm", "goes", "kalshi_historical"):
+    for sub in ("era5", "nbm", "goes", "kalshi_historical"):
         d = tmp_path / sub
         d.mkdir(parents=True, exist_ok=True)
         # Partitioned-style single file is enough to trip _output_exists("dir").
@@ -257,7 +256,6 @@ def test_report_json_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     expected_sources = {
         "ensembles",
         "obs",
-        "hf_asos",
         "era5",
         "nbm",
         "goes",
@@ -360,15 +358,17 @@ def test_missing_env_skips_live_source(
 ) -> None:
     """When required env vars are absent, the source is marked skipped:no-credentials.
 
-    ``hf_asos`` requires ``SYNOPTIC_TOKEN`` — with that var cleared, the plan
-    still says "execute" but ``execute_plan`` short-circuits before the
+    ``kalshi_historical`` requires ``KALSHI_API_KEY_ID`` and
+    ``KALSHI_PRIVATE_KEY_PATH`` — with those vars cleared, the plan still
+    says "execute" but ``execute_plan`` short-circuits before the
     subprocess runs and records ``skipped:no-credentials``.
     """
-    monkeypatch.delenv("SYNOPTIC_TOKEN", raising=False)
+    monkeypatch.delenv("KALSHI_API_KEY_ID", raising=False)
+    monkeypatch.delenv("KALSHI_PRIVATE_KEY_PATH", raising=False)
 
     plan = assembler.build_plan(
         _params(tmp_path),
-        only=["hf_asos"],
+        only=["kalshi_historical"],
         skip_cached=False,
     )
 
@@ -380,7 +380,7 @@ def test_missing_env_skips_live_source(
 
     log_dir = tmp_path / "logs"
     results = assembler.execute_plan(plan, log_dir, per_source_timeout_s=10)
-    assert results["hf_asos"]["status"] == "skipped:no-credentials"
+    assert results["kalshi_historical"]["status"] == "skipped:no-credentials"
 
 
 # ---------------------------------------------------------------------------

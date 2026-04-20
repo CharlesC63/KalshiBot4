@@ -4,7 +4,7 @@ Two async coroutines run side by side:
 
 * `main_loop` — every `INGESTION_INTERVAL_SEC` (default 300s = 5 min):
     1. Fetch grand ensembles for every station.
-    2. Fetch Synoptic METAR snapshots.
+    2. Fetch NWS METAR snapshots.
     3. Load EMOS params (Redis → S3 fallback) and run `predict`.
     4. Write `CalibratedForecast` to Redis `ensemble:{station}:{target}`.
     5. Archive `TrainingSample` rows to S3 (observation=None).

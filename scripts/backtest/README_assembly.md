@@ -1,7 +1,7 @@
 # `assemble_backtest_dataset.py` — Phase 1 data-assembly orchestrator
 
 `scripts/backtest/assemble_backtest_dataset.py` runs each Phase 1 backfill
-(ERA5, NBM, HF-ASOS, Open-Meteo ensembles, IEM observations, GOES-16 marine,
+(ERA5, NBM, Open-Meteo ensembles, ISD hourly observations, GOES-16 marine,
 Kalshi historical markets) as an isolated subprocess, merges the daily
 ensemble + observation outputs into a single consolidated parquet that
 `run_backtest.py` can consume, and writes an `assembly_report.json`
@@ -18,7 +18,6 @@ needs updating.
 <output-dir>/
 ├── ensembles/ensembles.parquet            # [station, date, target, ensemble_mean, ensemble_std]
 ├── obs/obs.parquet                        # [station, date, target, obs]
-├── hf_asos/station=.../date=.../data.parquet
 ├── era5/station=.../year=.../month=.../data.parquet
 ├── nbm/station=.../issue_date=.../cycle=.../data.parquet
 ├── goes/station=KLAX/year=.../month=.../data.parquet      # KLAX-only
@@ -95,8 +94,7 @@ never committed. Required env vars per source:
 | Source | Required env |
 |---|---|
 | `ensembles` | `OPEN_METEO_API_KEY` |
-| `obs` | *(none — IEM is open)* |
-| `hf_asos` | `SYNOPTIC_TOKEN` |
+| `obs` | *(none — ISD is open)* |
 | `era5` | `~/.cdsapirc` (or `CDS_API_KEY`) |
 | `nbm` | *(none — GribStream is open; raw-grib2 fallback uses unsigned S3)* |
 | `goes` | *(unsigned S3)* |
@@ -119,7 +117,6 @@ continues unaffected.
   "sources": {
     "ensembles":  {"status": "ok",      "rows": 360, "wall_s": 12.4, "log": "logs/ensembles.log"},
     "obs":        {"status": "ok",      "rows": 360, "wall_s": 18.1, "log": "logs/obs.log"},
-    "hf_asos":    {"status": "...", ...},
     "era5":       {"status": "...", ...},
     "nbm":        {"status": "...", ...},
     "goes":       {"status": "...", ...},

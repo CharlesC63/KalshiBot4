@@ -1,8 +1,7 @@
 """Ingestion clients — ensemble forecasts (Open-Meteo Pro), NWS forecast/CLI,
-NWS aviationweather METAR, plus legacy Synoptic METAR (removed in PR B).
+and NWS aviationweather METAR.
 
-The NWS aviationweather METAR client (`nws_metar`) is the live METAR source;
-Synoptic is kept callable for now so in-flight tests don't break.
+The NWS aviationweather METAR client (`nws_metar`) is the live METAR source.
 """
 
 from kalshibot4.shared.ingestion.ensemble import (
@@ -23,10 +22,11 @@ from kalshibot4.shared.ingestion.nws import (
     fetch_nws_hourly,
     get_seasonal_correction,
 )
-from kalshibot4.shared.ingestion.synoptic import (
+from kalshibot4.shared.ingestion.nws_metar import (
     fetch_daily_max_min,
     fetch_omo_6hr_max,
     fetch_recent_metars,
+    fetch_recent_metars_batch,
 )
 
 __all__ = [
@@ -45,6 +45,7 @@ __all__ = [
     "fetch_nws_hourly",
     "fetch_omo_6hr_max",
     "fetch_recent_metars",
+    "fetch_recent_metars_batch",
     "get_seasonal_correction",
     "is_dst_active",
 ]

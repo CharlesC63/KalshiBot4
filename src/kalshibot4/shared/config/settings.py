@@ -2,7 +2,7 @@
 KalshiBot 4.0 — Centralized configuration via Pydantic BaseSettings.
 
 Ported from KB3 `config/settings.py` with additions for the multi-agent
-deployment (Redis, S3, Synoptic, Slack, Prometheus) and removal of anything
+deployment (Redis, S3, Slack, Prometheus) and removal of anything
 that only made sense in a single-process orchestrator.
 
 Usage:
@@ -34,7 +34,6 @@ class Settings(BaseSettings):
 
     # --- Weather data providers ---
     OPEN_METEO_API_KEY: str = ""
-    SYNOPTIC_TOKEN: str = ""  # NEW: METAR/ASOS source (replaces NWS METAR in KB3)
     NOAA_S3_BUCKET: str = "noaa-hgefs-pds"
 
     # --- AWS / storage (NEW in KB4) ---

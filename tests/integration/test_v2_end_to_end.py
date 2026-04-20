@@ -189,7 +189,7 @@ class TestAllStages:
                 float(data["mu_ens"][i]),
                 float(data["sig_ens"][i]),
                 int(data["doy"][i]),
-                {},  # no synoptic state → falls back to _pooled
+                {},  # no metar state → falls back to _pooled
                 params_by_regime,
                 station="KNYC",
             )

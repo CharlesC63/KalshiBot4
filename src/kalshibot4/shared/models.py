@@ -28,7 +28,7 @@ class MetarObs:
     """A single METAR observation parsed into structured fields.
 
     Ported from KB3 `src/ingestion/metar.py`. In KB4, populated by the
-    Synoptic translation layer (`shared.ingestion.synoptic`).
+    NWS aviationweather translation layer (`shared.ingestion.nws_metar`).
     """
 
     station: str

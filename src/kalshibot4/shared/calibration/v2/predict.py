@@ -43,7 +43,7 @@ def predict_v2(
     doy: int,
     params: EMOSParamsV2,
     feature_data: dict | None = None,
-    synoptic_state: dict | None = None,
+    metar_state: dict | None = None,
 ) -> CalibratedForecast:
     """Unified predict dispatcher for all 5 v2 stages.
 
@@ -53,7 +53,7 @@ def predict_v2(
         doy: Day-of-year (1–365).
         params: Fitted :class:`EMOSParamsV2`.
         feature_data: Dict of Open-Meteo arrays (size-1 for single prediction).
-        synoptic_state: Dict of atmospheric state (used by Stage 3 only if
+        metar_state: Dict of atmospheric state (used by Stage 3 only if
             params_by_regime is available; ignored here since we receive already-
             dispatched params).
 

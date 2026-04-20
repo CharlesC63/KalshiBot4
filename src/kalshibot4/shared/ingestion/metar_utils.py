@@ -1,7 +1,6 @@
 """Provider-agnostic METAR helpers — raw-METAR parsing + timezone math.
 
-Extracted from `synoptic.py` so both the legacy Synoptic client and the new
-NWS aviationweather client can share the same behaviour bit-for-bit.
+Shared helpers used by the NWS aviationweather METAR client.
 
 Functions here operate on raw METAR text or station metadata only — they do
 not hit any upstream API.

@@ -1,9 +1,9 @@
 """Stage 3: Regime-dependent EMOS.
 
-Detects the current synoptic regime for select stations (KDEN, KLAX, KMDW)
-and dispatches to a separate :class:`EMOSParamsV2` fitted specifically for
-that regime.  Stations without a regime classifier receive ``None`` and are
-handled by the microclimate (Stage 2) path.
+Detects the current large-scale atmospheric regime for select stations
+(KDEN, KLAX, KMDW) and dispatches to a separate :class:`EMOSParamsV2`
+fitted specifically for that regime.  Stations without a regime classifier
+receive ``None`` and are handled by the microclimate (Stage 2) path.
 
 References
 ----------
@@ -31,12 +31,12 @@ _KMDW_LAKE_BREEZE_THRESHOLD = 0.5
 _KMDW_OFFSHORE_THRESHOLD = 0.1
 
 
-def detect_regime(station: str, synoptic_state: dict) -> str | None:
-    """Classify the current synoptic regime for a station.
+def detect_regime(station: str, metar_state: dict) -> str | None:
+    """Classify the current atmospheric regime for a station.
 
     Args:
         station: ICAO station identifier (case-insensitive).
-        synoptic_state: Dict of atmospheric variables at a single time step.
+        metar_state: Dict of atmospheric variables at a single time step.
             Expected keys vary by station (see per-station docstrings below).
 
     Returns:
@@ -63,11 +63,11 @@ def detect_regime(station: str, synoptic_state: dict) -> str | None:
     key = station.lower()
 
     if key == "kden":
-        return _detect_kden(synoptic_state)
+        return _detect_kden(metar_state)
     if key == "klax":
-        return _detect_klax(synoptic_state)
+        return _detect_klax(metar_state)
     if key == "kmdw":
-        return _detect_kmdw(synoptic_state)
+        return _detect_kmdw(metar_state)
     return None
 
 
@@ -246,7 +246,7 @@ def predict_per_regime(
     ensemble_mean: float,
     ensemble_std: float,
     doy: int,
-    synoptic_state: dict,
+    metar_state: dict,
     params_by_regime: dict[str, EMOSParamsV2],
     station: str,
     feature_data: dict[str, np.ndarray] | None = None,
@@ -257,7 +257,7 @@ def predict_per_regime(
         ensemble_mean: Grand-ensemble mean.
         ensemble_std: Grand-ensemble std.
         doy: Day-of-year.
-        synoptic_state: Current atmospheric state dict (for regime detection).
+        metar_state: Current atmospheric state dict (for regime detection).
         params_by_regime: Output of :func:`fit_per_regime`.
         station: ICAO identifier.
         feature_data: Optional microclimate covariates (1,) arrays.
@@ -267,7 +267,7 @@ def predict_per_regime(
     """
     from kalshibot4.shared.calibration.v2.microclimate import predict_microclimate
 
-    regime = detect_regime(station, synoptic_state)
+    regime = detect_regime(station, metar_state)
     params = params_by_regime.get(regime or "_pooled", params_by_regime["_pooled"])
 
     mu_cal, sigma_cal = predict_microclimate(
@@ -284,7 +284,7 @@ def predict_per_regime_as_forecast(
     ensemble_mean: float,
     ensemble_std: float,
     doy: int,
-    synoptic_state: dict,
+    metar_state: dict,
     params_by_regime: dict[str, EMOSParamsV2],
     station: str,
     feature_data: dict[str, np.ndarray] | None = None,
@@ -308,7 +308,7 @@ def predict_per_regime_as_forecast(
         ensemble_mean=ensemble_mean,
         ensemble_std=ensemble_std,
         doy=doy,
-        synoptic_state=synoptic_state,
+        metar_state=metar_state,
         params_by_regime=params_by_regime,
         station=station,
         feature_data=feature_data,
@@ -317,7 +317,7 @@ def predict_per_regime_as_forecast(
     # params_used match what predict_v2 would produce for this regime dispatch.
     from kalshibot4.shared.calibration.v2.regimes import detect_regime
 
-    regime = detect_regime(station, synoptic_state)
+    regime = detect_regime(station, metar_state)
     params_used = params_by_regime.get(
         regime or "_pooled", params_by_regime["_pooled"]
     )

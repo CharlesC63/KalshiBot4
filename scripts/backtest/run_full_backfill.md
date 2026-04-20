@@ -3,12 +3,9 @@
 > **Scope.** This runbook drives an end-to-end 1-year backfill across the 15 KB4 target
 > stations for the Stage-1 backtest dataset (obs + NBM + GEFS + ERA5 + Kalshi
 > historical). It supersedes the "long-running orchestration" framing from issue #32:
-> with GribStream serving NBM/GEFS and Synoptic serving obs, a full 1yr run now fits
+> with GribStream serving NBM/GEFS and ISD serving obs, a full 1yr run now fits
 > comfortably in a **single foreground session** on a developer laptop. ERA5 is the
 > only phase that can still be multi-hour, and only if the raw-CDS fallback is used.
->
-> **Training window is 1 year**, per the Synoptic enterprise cap (tracked in #36) —
-> not the 2-year figure in the original #32 issue body.
 
 ## 0. Prerequisites
 
@@ -19,7 +16,6 @@ into `main` before the runbook is fully actionable:
 
 | PR  | Adds                                                                    | Required for phase |
 |-----|-------------------------------------------------------------------------|--------------------|
-| #39 | Synoptic-primary `backfill_obs.py` with throttled IEM fallback          | Phase A            |
 | #43 | Open-Meteo Pro per-API subdomain routing (incl. `customer-archive-api`) | Phase D option D1  |
 | #44 | `backfill_gribstream_nbm.py`, `backfill_gribstream_gefs.py`             | Phases B, C        |
 
@@ -33,9 +29,6 @@ venv):
 export GRIBSTREAM_API_TOKEN=...          # PR #44 — NBM + GEFS
 export OPEN_METEO_API_KEY=...            # PR #43 — ERA5 option D1, ensembles
 export CDS_API_KEY=...                   # Phase D option D2 fallback only
-
-# Obs
-export SYNOPTIC_TOKEN=...                # PR #39 — primary obs source
 
 # Kalshi historical
 export KALSHI_API_KEY_ID=...
@@ -88,11 +81,10 @@ Estimated wall-clock below assumes a reasonable home/office connection
 for other phases are extrapolated from that benchmark plus the per-source
 request shape.
 
-### Phase A — Observations (Synoptic primary, IEM fallback)
+### Phase A — Observations (ISD)
 
-Source: Synoptic enterprise API (PR #39). Falls back automatically to IEM ASOS
-with throttling on 429 / upstream errors. 1yr of hourly obs for 15 stations is
-~132k rows.
+Source: NOAA Integrated Surface Database (ISD). 1yr of hourly obs for 15
+stations is ~132k rows.
 
 ```bash
 python scripts/backtest/backfill_obs.py \
@@ -102,9 +94,7 @@ python scripts/backtest/backfill_obs.py \
     --output "$OUT/obs.parquet"
 ```
 
-**Expected wall clock:** ~3–8 min (Synoptic primary path). If fallback to IEM
-triggers for any station, add up to ~10 min per fallback station due to the
-IEM rate-limit throttle.
+**Expected wall clock:** ~3–8 min.
 
 ### Phase B — NBM via GribStream
 
@@ -280,8 +270,7 @@ aws s3 sync \
 
 | Symptom                                                              | Likely cause                                       | Fix                                                                                                  |
 |----------------------------------------------------------------------|----------------------------------------------------|------------------------------------------------------------------------------------------------------|
-| HTTP 429 bursts during Phase A                                       | Synoptic hit burst cap, or IEM fallback throttled  | Increase `KB4_HTTP_MAX_RETRIES` / `KB4_HTTP_BACKOFF_BASE_S`; re-run (idempotent).                    |
-| Phase A falls back to IEM for everything                             | `SYNOPTIC_TOKEN` missing or expired                | Re-issue token, export, re-run.                                                                      |
+| HTTP 429 bursts during Phase A                                       | ISD S3 throttled the client                        | Increase `KB4_HTTP_MAX_RETRIES` / `KB4_HTTP_BACKOFF_BASE_S`; re-run (idempotent).                    |
 | Phase D2 stalls for hours in "queued" state                          | CDS queue saturated                                | Switch to Option D1; or let it run — it is safe to leave overnight and resume.                       |
 | `open_meteo.forbidden` errors in Phase D1                            | Not routed via `customer-archive-api` (PR #43)     | Verify `OPEN_METEO_API_KEY` is a Pro key and PR #43 is merged; subdomain routing is automatic then.  |
 | Phase E 401 / signature errors                                       | Kalshi key id / PEM path wrong                     | Re-check `KALSHI_API_KEY_ID` + `KALSHI_API_PRIVATE_KEY_PATH`; PEM must be PKCS#8.                    |
@@ -332,7 +321,6 @@ jobs:
     timeout-minutes: 480   # 8 h — covers worst-case CDS fallback
     env:
       GRIBSTREAM_API_TOKEN: ${{ secrets.GRIBSTREAM_API_TOKEN }}
-      SYNOPTIC_TOKEN:       ${{ secrets.SYNOPTIC_TOKEN }}
       OPEN_METEO_API_KEY:   ${{ secrets.OPEN_METEO_API_KEY }}
       CDS_API_KEY:          ${{ secrets.CDS_API_KEY }}
       KALSHI_API_KEY_ID:    ${{ secrets.KALSHI_API_KEY_ID }}
