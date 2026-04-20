@@ -37,6 +37,11 @@ MICROCLIMATE_ROOT = Path("data/backtest/full_1yr/microclimate")
 # for this process (we only want to warn once per station, not per fold).
 _MICROCLIMATE_WARNED: set[str] = set()
 
+# Same pattern, but for the Stage 4 GBM runner. Kept as a distinct set so
+# Stage 2 and Stage 4 warnings don't suppress each other when both run in
+# the same process.
+_GBM_WARNED: set[str] = set()
+
 
 def _date_to_ordinal(dates: pd.Series) -> np.ndarray:
     """Convert ISO date strings to integer ordinals for fold generation."""
@@ -231,6 +236,82 @@ def run_stage_2(
     return np.array(mus), np.array(sigmas), family
 
 
+def run_stage_4(
+    train_idx: np.ndarray,
+    test_idx: np.ndarray,
+    df: pd.DataFrame,
+    microclimate_root: Path | None = None,
+) -> tuple[np.ndarray, np.ndarray, str]:
+    """Fit Stage 4 EMOS-GB (LightGBM) and predict per-row.
+
+    Mirrors the Stage 2 wiring: loads the per-station microclimate parquet
+    (if present), slices train/test feature_data dicts aligned to the given
+    indices, and passes them into ``fit_gbm`` / ``predict_gbm``.
+
+    LightGBM is an optional dependency. When it is unavailable (or the
+    sample count is below ``GBMConfig.min_samples``, or training raises),
+    ``fit_gbm`` silently returns microclimate-fallback params and
+    ``predict_gbm`` detects the missing booster attributes and delegates
+    to the seasonal predictor. This runner does not need to special-case
+    either branch — both are handled inside the gbm module.
+    """
+    from kalshibot4.shared.calibration.v2.gbm import fit_gbm, predict_gbm
+
+    train = df.iloc[train_idx]
+    test = df.iloc[test_idx]
+    station = df["station"].iloc[0] if "station" in df.columns else ""
+
+    mc_df = load_microclimate_for_station(station, root=microclimate_root)
+    train_feature_data = _slice_feature_data(station, mc_df, train["date"])
+    test_feature_data = _slice_feature_data(station, mc_df, test["date"])
+
+    if train_feature_data is None and station and station not in _GBM_WARNED:
+        _GBM_WARNED.add(station)
+        logger.warning(
+            "Stage 4: no microclimate covariates for {} — GBM will fit on "
+            "seasonal features only (or fall back to microclimate EMOS).",
+            station,
+        )
+
+    try:
+        params = fit_gbm(
+            ensemble_mean=train["ensemble_mean"].values,
+            ensemble_std=train["ensemble_std"].values,
+            doy=_date_to_doy(train["date"]),
+            observations=train["obs"].values,
+            station=station,
+            target=df["target"].iloc[0] if "target" in df.columns else "",
+            feature_data=train_feature_data,
+        )
+    except ValueError as exc:
+        logger.warning("Stage 4 fit failed: {}; using identity params.", exc)
+        from kalshibot4.shared.models import EMOSParamsV2
+        params = EMOSParamsV2()
+
+    mus, sigmas = [], []
+    test_doy = _date_to_doy(test["date"])
+    test_iter = zip(
+        test["ensemble_mean"].values,
+        test["ensemble_std"].values,
+        test_doy,
+        strict=False,
+    )
+    for i, (mu_e, sig_e, doy_i) in enumerate(test_iter):
+        # ``predict_gbm`` takes feature_data as a dict of length-1 arrays.
+        # Loop per row to keep the shape contract simple and match the
+        # existing Stage 2 harness convention.
+        per_row: dict[str, np.ndarray] | None = None
+        if test_feature_data is not None:
+            per_row = {k: v[i : i + 1] for k, v in test_feature_data.items()}
+        mu, sigma = predict_gbm(
+            float(mu_e), float(sig_e), int(doy_i), params, feature_data=per_row
+        )
+        mus.append(mu)
+        sigmas.append(sigma)
+    family = getattr(params, "distribution_family", "gaussian") or "gaussian"
+    return np.array(mus), np.array(sigmas), family
+
+
 def run_stage_n(
     stage: int,
     train_idx: np.ndarray,
@@ -242,8 +323,10 @@ def run_stage_n(
         return run_stage_1(train_idx, test_idx, df)
     if stage == 2:
         return run_stage_2(train_idx, test_idx, df)
-    # Stages 3–5: fall back to Stage 2 in offline/fixture mode
-    # (full stage 3–5 require live atmospheric covariates).
+    if stage == 4:
+        return run_stage_4(train_idx, test_idx, df)
+    # Stages 3 / 5: fall back to Stage 2 in offline/fixture mode
+    # (full stage 3 / 5 require live atmospheric covariates).
     logger.info("Stage {}: using Stage 2 as proxy in offline/fixture mode.", stage)
     return run_stage_2(train_idx, test_idx, df)
 
