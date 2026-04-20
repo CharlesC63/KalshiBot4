@@ -1,0 +1,236 @@
+{
+  "schema_version": "CHAMPION_v0.3",
+  "generated_at_utc": "2026-04-20T17:45:00+00:00",
+  "status": "LOCKED",
+  "status_note": "v0.3 Stage 1 seasonal EMOS (tw=90, walk-forward, 15 stations) locked as champion after Stage 2/4/5 advanced calibration exploration at 1yr training window. Advanced calibration blocked by data volume, not by plumbing. Unlock requires multi-year training data (Issue #36).",
+  "window": {
+    "start": "2024-04-19",
+    "end": "2025-04-19"
+  },
+  "stations": [
+    "KATL", "KBOS", "KDCA", "KDEN", "KDFW", "KHOU", "KLAS",
+    "KLAX", "KMDW", "KMIA", "KMSP", "KNYC", "KPHX", "KSEA", "KSFO"
+  ],
+  "n_stations": 15,
+  "n_rows_total": 8280,
+  "n_rows_with_crps": 8280,
+  "n_rows_nan": 0,
+  "data_sources": {
+    "obs": "NOAA ISD (Phase A)",
+    "ensembles": "Open-Meteo historical-forecast Pro (merged PR #59) \u2014 3 models: gfs_seamless, ecmwf_ifs025, icon_seamless (pseudo-members)",
+    "era5": "Open-Meteo archive Pro (Phase D, merged PR #57)",
+    "nbm": "GribStream paid tier (Phase B)"
+  },
+  "config": {
+    "stage": 1,
+    "fold_strategy": "walk_forward",
+    "train_window_days": 90,
+    "calibration_family": "seasonal EMOS (10-param, L-BFGS-B)"
+  },
+  "metrics": {
+    "overall": {
+      "crps_mean": 1.0751040296572847,
+      "crps_median": 0.6677244222055843,
+      "crps_std": 1.1990793786665368,
+      "crps_p25": 0.42751438960476074,
+      "crps_p75": 1.2500722779476061,
+      "crps_p90": 2.205226276753918,
+      "crps_min": 0.038998713245126104,
+      "crps_max": 13.083268636407704
+    },
+    "by_target": {
+      "max": { "crps_mean": 1.0900819401875264, "n": 4140 },
+      "min": { "crps_mean": 1.060126119127043,  "n": 4140 }
+    },
+    "by_station": {
+      "KATL": { "crps_mean": 0.8948425196187132, "n": 552 },
+      "KBOS": { "crps_mean": 1.235491469911149,  "n": 552 },
+      "KDCA": { "crps_mean": 0.968227684013295,  "n": 552 },
+      "KDEN": { "crps_mean": 1.5228840184172938, "n": 552 },
+      "KDFW": { "crps_mean": 1.0484713381378143, "n": 552 },
+      "KHOU": { "crps_mean": 0.9811269372437873, "n": 552 },
+      "KLAS": { "crps_mean": 1.0428090320772263, "n": 552 },
+      "KLAX": { "crps_mean": 1.0585862978217346, "n": 552 },
+      "KMDW": { "crps_mean": 1.1400117735065753, "n": 552 },
+      "KMIA": { "crps_mean": 0.826758681270499,  "n": 552 },
+      "KMSP": { "crps_mean": 1.131445882719527,  "n": 552 },
+      "KNYC": { "crps_mean": 1.1138092905037962, "n": 552 },
+      "KPHX": { "crps_mean": 0.9597850526419143, "n": 552 },
+      "KSEA": { "crps_mean": 1.0654030780406611, "n": 552 },
+      "KSFO": { "crps_mean": 1.1369073889352845, "n": 552 }
+    }
+  },
+  "overlap5_reference": {
+    "note": "v0.3 restricted to the 5 stations used by Stage 2/4/5 exploration runs (KNYC, KMDW, KMIA, KLAX, KDEN) for apples-to-apples comparison.",
+    "overall": {
+      "crps_mean": 1.13241001230398,
+      "crps_median": 0.7189048905984646,
+      "n": 2760
+    },
+    "by_station": {
+      "KNYC": { "crps_mean": 1.1138092905037962, "n": 552 },
+      "KMDW": { "crps_mean": 1.1400117735065753, "n": 552 },
+      "KMIA": { "crps_mean": 0.826758681270499,  "n": 552 },
+      "KLAX": { "crps_mean": 1.0585862978217346, "n": 552 },
+      "KDEN": { "crps_mean": 1.5228840184172938, "n": 552 }
+    }
+  },
+  "champion_decision": {
+    "locked_at_utc": "2026-04-20T17:45:00+00:00",
+    "rationale": [
+      "v0.5 Stage 2 microclimate (tw=90, overlap-5): mean 1.1332 = +0.07% vs v0.3 overlap-5 \u2014 no signal above noise. Optimizer hit iteration cap on many folds.",
+      "v0.5b Stage 2 microclimate (tw=180, overlap-5): mean 1.1666 = +3.02% vs v0.3 overlap-5 \u2014 per-station mixed (KMIA \u22129.4% improvement, KDEN +9.8% regression). Mean/median divergence suggests non-linear covariate interactions not captured by linear EMOS link.",
+      "v0.6 Stage 4 EMOS-GB (tw=180, overlap-5): mean 2.7573 = +143.49% vs v0.3 overlap-5 \u2014 catastrophic overfitting. 50 trees \u00d7 31 leaves memorizes 180-sample folds. GBM genuinely fits, not a plumbing bug.",
+      "Root cause: 1yr training window is insufficient for advanced calibration families (GBM features, per-station microclimate covariates, non-Gaussian distributions). Biggest remaining unlock is multi-year backfill (Issue #36 reversal)."
+    ],
+    "champion_params": {
+      "version": "v0.3",
+      "stage": 1,
+      "fold_strategy": "walk_forward",
+      "train_window_days": 90,
+      "calibration_family": "seasonal EMOS (10-param, L-BFGS-B)",
+      "n_stations": 15,
+      "crps_mean": 1.0751040296572847,
+      "crps_median": 0.6677244222055843
+    }
+  },
+  "historical_provisional_runs": {
+    "v0_2_tw30": {
+      "schema_version": "PROVISIONAL_v0.2",
+      "status": "superseded",
+      "generated_at_utc": "2026-04-19T22:41:03.815166+00:00",
+      "config": {
+        "stage": 1,
+        "fold_strategy": "walk_forward",
+        "train_window_days": 30,
+        "calibration_family": "seasonal EMOS (identity fallback)"
+      },
+      "metrics": {
+        "overall": { "crps_mean": 1.525536463601532, "crps_median": 1.0294098945665475, "n": 10080 }
+      },
+      "notes": "v0.2: train_window_days=30, EMOS fell back to identity params (insufficient training samples per fold)."
+    },
+    "v0_4_leave_one_year_out": {
+      "schema_version": "PROVISIONAL_v0.4",
+      "status": "superseded",
+      "generated_at_utc": "2026-04-20T01:14:51.252293+00:00",
+      "config": {
+        "stage": 1,
+        "fold_strategy": "leave_one_year_out",
+        "train_window_days": null,
+        "calibration_family": "seasonal EMOS (10-param, L-BFGS-B)"
+      },
+      "metrics": {
+        "overall": { "crps_mean": 7.757469676890554, "crps_median": 2.7192413126687187, "n": 10980 },
+        "by_test_year": {
+          "2024": { "crps_mean": 10.5061986444126,  "crps_median": 6.136733264664459,  "n": 7710 },
+          "2025": { "crps_mean": 1.2765215608064597, "crps_median": 0.7408993579487269, "n": 3270 }
+        }
+      },
+      "notes": "LOYO regressed (+622% CRPS). 2024 fold trained on Jan-Apr 2025 only = winter-only seasonal EMOS predicting full year. Requires 2+ full years of data to be usable."
+    },
+    "v0_5_stage2_tw90_overlap5": {
+      "schema_version": "PROVISIONAL_v0.5",
+      "status": "superseded",
+      "generated_at_utc": "2026-04-20T04:13:50.459780+00:00",
+      "config": {
+        "stage": 2,
+        "fold_strategy": "walk_forward",
+        "train_window_days": 90,
+        "calibration_family": "microclimate EMOS (seasonal + station-specific covariates)",
+        "microclimate_source": "Open-Meteo Historical-Forecast (gfs_seamless)",
+        "stations": ["KNYC", "KMDW", "KMIA", "KLAX", "KDEN"]
+      },
+      "metrics": {
+        "overall": { "crps_mean": 1.1332453545115735, "crps_median": 0.6996259482423165, "n": 2760 },
+        "by_station": {
+          "KDEN": { "crps_mean": 1.540852583472908,  "n": 552 },
+          "KLAX": { "crps_mean": 1.0712518362258876, "n": 552 },
+          "KMDW": { "crps_mean": 1.1414103151772999, "n": 552 },
+          "KMIA": { "crps_mean": 0.8386129665645022, "n": 552 },
+          "KNYC": { "crps_mean": 1.0740990711172693, "n": 552 }
+        }
+      },
+      "vs_v0_3_overlap5": {
+        "delta_mean": 0.0008353422075935146,
+        "delta_mean_pct": 0.07376676279062061,
+        "delta_median": -0.019278942356148132,
+        "delta_median_pct": -2.6817097238132637
+      },
+      "caveats": [
+        "Optimizer hit iteration cap on most folds (non-convergence warnings); bounds-clipped params were used.",
+        "ensemble_std is sample std across 3 model pseudo-members \u2014 not a true Monte Carlo spread.",
+        "Only 5 of 15 stations ran; other 10 would fall back to Stage 1."
+      ],
+      "notes": "v0.5: Stage 2 microclimate EMOS at tw=90. Neutral vs v0.3 overlap-5."
+    },
+    "v0_5b_stage2_tw180_overlap5": {
+      "schema_version": "PROVISIONAL_v0.5b",
+      "status": "superseded",
+      "generated_at_utc": "2026-04-20T10:30:00+00:00",
+      "config": {
+        "stage": 2,
+        "fold_strategy": "walk_forward",
+        "train_window_days": 180,
+        "calibration_family": "microclimate EMOS (seasonal + station-specific covariates)",
+        "microclimate_source": "Open-Meteo Historical-Forecast (gfs_seamless)",
+        "stations": ["KNYC", "KMDW", "KMIA", "KLAX", "KDEN"]
+      },
+      "metrics": {
+        "overall": { "crps_mean": 1.166636, "crps_median": 0.714306, "n": 1860 },
+        "by_target": {
+          "max": { "crps_mean": 1.112901, "n": 930 },
+          "min": { "crps_mean": 1.220371, "n": 930 }
+        },
+        "by_station": {
+          "KDEN": { "crps_mean": 1.672562, "n": 372 },
+          "KLAX": { "crps_mean": 1.113356, "n": 372 },
+          "KMDW": { "crps_mean": 1.167435, "n": 372 },
+          "KMIA": { "crps_mean": 0.749035, "n": 372 },
+          "KNYC": { "crps_mean": 1.130793, "n": 372 }
+        }
+      },
+      "vs_v0_3_overlap5": {
+        "delta_mean_pct_vs_v0_3_overlap5": 3.02,
+        "per_station_notes": "KMIA improved (\u22129.4%), KDEN regressed (+9.8%). Mean/median divergence suggests non-linear covariate interactions."
+      },
+      "notes": "v0.5b: doubled training window vs v0.5 to help optimizer converge. Overall regressed slightly; per-station signal mixed. Confirms advanced calibration needs multi-year data."
+    },
+    "v0_6_stage4_gbm_tw180_overlap5": {
+      "schema_version": "PROVISIONAL_v0.6",
+      "status": "superseded",
+      "generated_at_utc": "2026-04-20T16:00:00+00:00",
+      "config": {
+        "stage": 4,
+        "fold_strategy": "walk_forward",
+        "train_window_days": 180,
+        "calibration_family": "EMOS-GB (LightGBM boosted residual model layered on seasonal EMOS)",
+        "gbm_config": {
+          "min_samples": 100,
+          "num_trees": 50,
+          "num_leaves": 31,
+          "note": "DEFAULT_GBM_MIN_SAMPLES=500 was lowered to 100 via BacktestConfig.gbm_config override (PR #66) to allow GBM to fit on 180-sample folds."
+        },
+        "stations": ["KNYC", "KMDW", "KMIA", "KLAX", "KDEN"]
+      },
+      "metrics": {
+        "overall": { "crps_mean": 2.757307, "crps_median": 1.327253, "n": 1860 },
+        "by_target": {
+          "max": { "crps_mean": 2.736475, "n": 930 },
+          "min": { "crps_mean": 2.778138, "n": 930 }
+        },
+        "by_station": {
+          "KDEN": { "crps_mean": 3.777687, "n": 372 },
+          "KLAX": { "crps_mean": 1.524983, "n": 372 },
+          "KMDW": { "crps_mean": 3.755171, "n": 372 },
+          "KMIA": { "crps_mean": 1.586034, "n": 372 },
+          "KNYC": { "crps_mean": 3.142660, "n": 372 }
+        }
+      },
+      "vs_v0_3_overlap5": {
+        "delta_mean_pct_vs_v0_3_overlap5": 143.49
+      },
+      "notes": "v0.6: catastrophic GBM overfitting at tw=180. 50 trees \u00d7 31 leaves memorizes 180-sample folds. Difference vs v0.5b (~2.0 CRPS) confirms GBM actually fits \u2014 not a plumbing bug. Advanced calibration requires multi-year training data."
+    }
+  }
+}
