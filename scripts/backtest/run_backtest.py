@@ -19,10 +19,14 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 from loguru import logger
+
+if TYPE_CHECKING:
+    from kalshibot4.shared.calibration.v2.gbm import GBMConfig
 
 from scripts.backtest.config import BacktestConfig
 from scripts.backtest.folds import make_folds
@@ -241,6 +245,7 @@ def run_stage_4(
     test_idx: np.ndarray,
     df: pd.DataFrame,
     microclimate_root: Path | None = None,
+    gbm_config: GBMConfig | None = None,
 ) -> tuple[np.ndarray, np.ndarray, str]:
     """Fit Stage 4 EMOS-GB (LightGBM) and predict per-row.
 
@@ -254,6 +259,14 @@ def run_stage_4(
     ``predict_gbm`` detects the missing booster attributes and delegates
     to the seasonal predictor. This runner does not need to special-case
     either branch — both are handled inside the gbm module.
+
+    Args:
+        gbm_config: Optional :class:`GBMConfig` override. Drivers running
+            backtests with short training windows (e.g. tw=180, which gives
+            ~180 samples/fold — below the default ``min_samples=500``)
+            should pass ``GBMConfig(min_samples=100)`` or similar to avoid
+            the microclimate fallback on every fold. When ``None``, the
+            default config is used inside ``fit_gbm``.
     """
     from kalshibot4.shared.calibration.v2.gbm import fit_gbm, predict_gbm
 
@@ -282,6 +295,7 @@ def run_stage_4(
             station=station,
             target=df["target"].iloc[0] if "target" in df.columns else "",
             feature_data=train_feature_data,
+            gbm_config=gbm_config,
         )
     except ValueError as exc:
         logger.warning("Stage 4 fit failed: {}; using identity params.", exc)
@@ -372,14 +386,19 @@ def run_stage_n(
     train_idx: np.ndarray,
     test_idx: np.ndarray,
     df: pd.DataFrame,
+    gbm_config: GBMConfig | None = None,
 ) -> tuple[np.ndarray, np.ndarray, str]:
-    """Dispatch to the correct stage runner."""
+    """Dispatch to the correct stage runner.
+
+    ``gbm_config`` is threaded through to ``run_stage_4`` only; other
+    stages ignore it. Drivers supply the override via ``BacktestConfig``.
+    """
     if stage == 1:
         return run_stage_1(train_idx, test_idx, df)
     if stage == 2:
         return run_stage_2(train_idx, test_idx, df)
     if stage == 4:
-        return run_stage_4(train_idx, test_idx, df)
+        return run_stage_4(train_idx, test_idx, df, gbm_config=gbm_config)
     if stage == 5:
         return run_stage_5(train_idx, test_idx, df)
     # Stage 3: fall back to Stage 2 in offline/fixture mode
@@ -433,7 +452,13 @@ def run_backtest(config: BacktestConfig) -> None:
 
             for fold_i, (train_idx, test_idx) in enumerate(folds):
                 try:
-                    mus, sigmas, family = run_stage_n(config.stage, train_idx, test_idx, df)
+                    mus, sigmas, family = run_stage_n(
+                        config.stage,
+                        train_idx,
+                        test_idx,
+                        df,
+                        gbm_config=config.gbm_config,
+                    )
                 except Exception as exc:
                     logger.warning("Stage {} failed for fold {}: {}", config.stage, fold_i, exc)
                     continue

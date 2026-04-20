@@ -8,6 +8,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from kalshibot4.shared.calibration.v2.gbm import GBMConfig
 
 
 @dataclass
@@ -28,6 +32,12 @@ class BacktestConfig:
         stage: Calibration stage to evaluate (1–5).
         offline: If True, skip all network calls and use fixture data.
         fixture_path: Path to offline fixture parquet (used when offline=True).
+        gbm_config: Optional Stage 4 :class:`GBMConfig` override. Plumbed
+            through ``run_stage_n`` to ``run_stage_4``. Drivers running
+            short training windows (e.g. tw=180 — ~180 samples/fold, below
+            the default ``min_samples=500``) should set this to
+            ``GBMConfig(min_samples=100)`` or similar to avoid silent
+            microclimate fallback. Ignored for stages 1/2/3/5.
     """
 
     stations: list[str] = field(default_factory=lambda: [
@@ -45,6 +55,10 @@ class BacktestConfig:
     stage: int = 1
     offline: bool = False
     fixture_path: Path | None = None
+    # String-annotated at runtime thanks to ``from __future__ import
+    # annotations``; the TYPE_CHECKING block above satisfies static
+    # analysis without forcing a gbm import at config-load time.
+    gbm_config: GBMConfig | None = None
 
     def __post_init__(self) -> None:
         self.output_dir = Path(self.output_dir)

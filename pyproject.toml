@@ -55,6 +55,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# LightGBM is only required at runtime for Stage 4 (EMOS-GB) calibration.
+# It is optional because ``fit_gbm`` / ``predict_gbm`` silently fall back
+# to microclimate EMOS when the import fails. Install with:
+#   pip install -e .[gbm]
+gbm = [
+    "lightgbm>=4.0,<5",
+]
 dev = [
     "pytest>=8.0,<10",
     "pytest-asyncio>=0.23,<2",
