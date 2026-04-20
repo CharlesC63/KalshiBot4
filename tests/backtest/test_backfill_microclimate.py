@@ -30,7 +30,6 @@ from scripts.backtest.backfill_microclimate import (  # noqa: E402
     write_partitioned,
 )
 
-
 # ---------------------------------------------------------------------------
 # 1. Aggregation policy dispatch
 # ---------------------------------------------------------------------------
