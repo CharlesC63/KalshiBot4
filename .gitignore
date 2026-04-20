@@ -80,15 +80,41 @@ keys/
 !*.tfvars.example
 .terraform.lock.hcl
 
-# Runtime data (should live in Redis/S3, not repo)
-data/
+# Runtime data (should live in Redis/S3, not repo).
+# Ignore everything under data/ except the validation/full_2yr sentinels
+# explicitly re-enabled further down.
+data/*
+!data/backtest/
+data/backtest/*
+!data/backtest/validation_60d/
+!data/backtest/full_2yr/
 
-# Full-window backfill outputs (see scripts/backtest/run_full_backfill.md)
+# Full-window backfill outputs (see scripts/backtest/run_full_backfill.md).
+# `full_1yr/` stays fully ignored (legacy); `full_2yr/` keeps an empty
+# committed dir tree via .gitkeep sentinels so the layout is discoverable
+# before any backfill runs. Actual data files (.parquet/.csv/.log/.json)
+# must never be committed.
 data/backtest/full_1yr/
-data/backtest/full_2yr/
+data/backtest/full_2yr/**
+!data/backtest/full_2yr/obs/
+!data/backtest/full_2yr/ensembles/
+!data/backtest/full_2yr/era5/
+!data/backtest/full_2yr/microclimate/
+!data/backtest/full_2yr/consolidated/
+!data/backtest/full_2yr/logs/
+!data/backtest/full_2yr/**/.gitkeep
+# The global `logs/` pattern below would otherwise eat the logs sentinel.
+!data/backtest/full_2yr/logs/.gitkeep
+data/backtest/full_2yr/**/*.parquet
+data/backtest/full_2yr/**/*.csv
+data/backtest/full_2yr/**/*.log
+data/backtest/full_2yr/**/*.json
 data/backtest/_checkpoints_*/
 logs/
 *.log
+# Re-allow the 2yr logs sentinel after the broad `logs/` + `*.log` rules.
+!data/backtest/full_2yr/logs/
+!data/backtest/full_2yr/logs/.gitkeep
 
 # Agent artifacts
 *.zip

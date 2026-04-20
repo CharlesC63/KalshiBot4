@@ -34,7 +34,13 @@ from scripts.backtest.metrics import crps_gaussian_batch
 
 # Default location of the partitioned microclimate covariate parquet tree
 # emitted by ``scripts/backtest/backfill_microclimate.py``. Override at test
-# time via ``load_microclimate_for_station(..., root=...)``.
+# time via ``load_microclimate_for_station(..., root=...)`` or at the CLI
+# via the ``--data-root`` flag (which resolves to ``<data_root>/microclimate``).
+#
+# NOTE: The hardcoded ``full_1yr`` default is kept for legacy compatibility.
+# A 2-year run should pass ``--data-root data/backtest/full_2yr`` on the
+# CLI, which will flip this module global before the pipeline starts.
+# See PR C (full_2yr retarget) for context.
 MICROCLIMATE_ROOT = Path("data/backtest/full_1yr/microclimate")
 
 # Stations that have already been logged with a "no microclimate data" warning
@@ -501,7 +507,27 @@ def main() -> None:
     parser.add_argument("--output-dir", default="data/backtest/results/stage1")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--fixture", default=None)
+    parser.add_argument(
+        "--data-root",
+        default=None,
+        help=(
+            "Root under which backfill outputs live (e.g. "
+            "'data/backtest/full_2yr'). When set, the module-global "
+            "MICROCLIMATE_ROOT is reassigned to '<data_root>/microclimate' "
+            "so all stage runners pick up the 2yr tree. Defaults to None "
+            "— legacy 'data/backtest/full_1yr/microclimate' layout."
+        ),
+    )
     args = parser.parse_args()
+
+    if args.data_root is not None:
+        # Reassign the module-global before any stage runner reads it.
+        # This matches the pre-existing `root=None` fallback pattern in
+        # ``load_microclimate_for_station`` — callers that pass an
+        # explicit ``root=`` still win.
+        global MICROCLIMATE_ROOT
+        MICROCLIMATE_ROOT = Path(args.data_root) / "microclimate"
+        logger.info("--data-root override: MICROCLIMATE_ROOT={}", MICROCLIMATE_ROOT)
 
     config = BacktestConfig(
         start_date=args.start,
@@ -511,6 +537,7 @@ def main() -> None:
         stage=args.stage,
         offline=args.offline,
         fixture_path=Path(args.fixture) if args.fixture else None,
+        data_root=Path(args.data_root) if args.data_root else None,
     )
     if args.station:
         config.stations = [s.strip().upper() for s in args.station.split(",")]

@@ -381,3 +381,81 @@ def test_missing_env_skips_live_source(
     log_dir = tmp_path / "logs"
     results = assembler.execute_plan(plan, log_dir, per_source_timeout_s=10)
     assert results["hf_asos"]["status"] == "skipped:no-credentials"
+
+
+# ---------------------------------------------------------------------------
+# --data-root / --output-root parameterization (PR C: full_2yr retarget)
+# ---------------------------------------------------------------------------
+
+
+def test_data_root_override_routes_inputs_to_separate_tree(tmp_path: Path) -> None:
+    """When ``data_root`` is set, per-source ``out_path`` is prefixed by it.
+
+    The writable ``output_dir`` is independent from ``data_root``: it's
+    where the consolidated parquet + report land, while ``data_root`` is
+    the input tree that each backfill writes to and consolidation reads
+    from. Exercises the PR C parameterization (full_2yr retarget) without
+    running any subprocess.
+    """
+    out_root = tmp_path / "reports"
+    data_root = tmp_path / "full_2yr"
+
+    params = assembler.RunParams(
+        stations=list(STATIONS),
+        start=START,
+        end=END,
+        output_dir=out_root,
+        data_root=data_root,
+    )
+    # input_root property delegates to data_root when set.
+    assert params.input_root == data_root
+
+    plan = assembler.build_plan(params, only=None, skip_cached=False)
+    paths_by_name = {entry["name"]: Path(entry["output"]) for entry in plan}
+    # Every source's out_path lives under ``data_root``, not ``output_dir``.
+    for name, out_path in paths_by_name.items():
+        assert data_root in out_path.parents or out_path.parent == data_root, (
+            f"{name} out_path {out_path} not under data_root {data_root}"
+        )
+        assert out_root not in out_path.parents, (
+            f"{name} out_path {out_path} unexpectedly under output_dir {out_root}"
+        )
+
+
+def test_default_behaviour_preserved_without_data_root(tmp_path: Path) -> None:
+    """Without ``data_root``, inputs live under ``output_dir`` (legacy layout)."""
+    params = assembler.RunParams(
+        stations=list(STATIONS),
+        start=START,
+        end=END,
+        output_dir=tmp_path,
+    )
+    assert params.input_root == tmp_path
+
+    plan = assembler.build_plan(params, only=None, skip_cached=False)
+    for entry in plan:
+        out_path = Path(entry["output"])
+        assert tmp_path in out_path.parents or out_path.parent == tmp_path
+
+
+def test_resolve_roots_requires_at_least_one_root() -> None:
+    """The CLI helper errors out if none of the three root flags are given."""
+    with pytest.raises(SystemExit):
+        assembler._resolve_roots(None, None, None)
+
+
+def test_resolve_roots_data_root_fallback(tmp_path: Path) -> None:
+    """If only ``--data-root`` is given, it doubles as the writable root."""
+    target = tmp_path / "full_2yr"
+    out_dir, data_root = assembler._resolve_roots(None, str(target), None)
+    assert out_dir == target
+    assert data_root == target
+
+
+def test_resolve_roots_output_and_data_separate(tmp_path: Path) -> None:
+    """``--output-dir`` and ``--data-root`` remain distinct when both set."""
+    reports = tmp_path / "reports"
+    data = tmp_path / "full_2yr"
+    out_dir, data_root = assembler._resolve_roots(str(reports), str(data), None)
+    assert out_dir == reports
+    assert data_root == data
