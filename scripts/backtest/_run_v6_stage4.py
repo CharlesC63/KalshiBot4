@@ -1,11 +1,21 @@
-"""Stage 4 EMOS-GB backtest (PROVISIONAL_v0.6).
+"""Stage 4 EMOS-GB backtest (PROVISIONAL_v0.6) \u2014 tw=180, overlap-5.
 
-- stage=4, walk-forward, tw=90
-- Overlap-5 stations only (KNYC/KMDW/KMIA/KLAX/KDEN)
-- When LightGBM is not installed (current env default), every fold will
-  fall back to microclimate EMOS inside ``fit_gbm`` — log the fallback
-  via the existing EMOS_STAGE_FALLBACK_TOTAL Prometheus counter and
-  compare CRPS head-to-head against the v5 Stage 2 champion.
+Hypothesis: linear microclimate EMOS (Stage 2 / v0.5b) shows mean/median
+divergence \u2014 medians improve, means regress. That pattern suggests
+non-linear covariate interactions that gradient boosting can capture but
+linear EMOS cannot. Stage 4 uses LightGBM (``fit_gbm``/``predict_gbm``)
+to model the residual \u03bc/\u03c3 surface.
+
+Config rationale:
+- ``train_window_days=180`` matches v0.5b so the comparison is apples-to-
+  apples; only the model family differs.
+- ``GBMConfig(min_samples=100)`` \u2014 the default 500 was sized for 2yr
+  training windows; at tw=180 we have ~180 samples/fold, which is plenty
+  for 50 boosting rounds over 4\u20135 covariates but below the legacy
+  threshold. Without this override every fold silently falls back to
+  microclimate EMOS.
+- ``n_estimators=50`` \u2014 deliberate underfit on a small-feature regime;
+  200 rounds will memorize the training fold at this sample count.
 """
 from __future__ import annotations
 
@@ -16,15 +26,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from kalshibot4.shared.calibration.v2.gbm import GBMConfig  # noqa: E402
 from scripts.backtest.config import BacktestConfig  # noqa: E402
 from scripts.backtest.run_backtest import run_backtest  # noqa: E402
 
 DATA = ROOT / "data" / "backtest" / "full_1yr" / "consolidated" / "consolidated_clean.parquet"
-OUT = ROOT / "data" / "backtest" / "results" / "stage4_full_1yr_v6_overlap5"
+OUT = ROOT / "data" / "backtest" / "results" / "stage4_full_1yr_v6_tw180"
 
-# Overlap-5 only, same rationale as v5: the other 10 stations have no
-# feature module, so Stage 4 would collapse to seasonal-only with no
-# differential signal vs. the v0.3 champion.
 STATIONS = ["KNYC", "KMDW", "KMIA", "KLAX", "KDEN"]
 
 
@@ -33,14 +41,20 @@ def main() -> int:
     print(f"[v6] output = {OUT}", flush=True)
     OUT.mkdir(parents=True, exist_ok=True)
 
+    # tw=180 gives ~180 samples/fold, well below the default min_samples=500
+    # which was sized for multi-year training windows. Drop it to 100 so the
+    # GBM actually fits instead of falling back to microclimate EMOS.
+    # n_estimators=50 is a deliberate underfit on the small-sample regime.
+    gbm_cfg = GBMConfig(min_samples=100, n_estimators=50)
     cfg = BacktestConfig(
         stations=STATIONS,
         fold_strategy="walk_forward",
-        train_window_days=90,
+        train_window_days=180,
         output_dir=OUT,
         stage=4,
         offline=True,
         fixture_path=DATA,
+        gbm_config=gbm_cfg,
     )
     print(f"[v6] config = {cfg}", flush=True)
 

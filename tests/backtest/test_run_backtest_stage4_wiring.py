@@ -232,7 +232,9 @@ def test_run_stage_n_dispatches_stage_4_correctly(tmp_path, monkeypatch):
         called["stage_2"] = True
         return np.zeros(len(test_idx)), np.ones(len(test_idx)), "gaussian"
 
-    def _fake_stage_4(train_idx, test_idx, df_arg, microclimate_root=None):
+    def _fake_stage_4(
+        train_idx, test_idx, df_arg, microclimate_root=None, gbm_config=None
+    ):
         called["stage_4"] = True
         return np.zeros(len(test_idx)), np.ones(len(test_idx)), "gaussian"
 
@@ -249,3 +251,114 @@ def test_run_stage_n_dispatches_stage_4_correctly(tmp_path, monkeypatch):
     rb.run_stage_n(3, np.arange(0, 6), np.arange(6, 8), df)
     assert called["stage_2"] is True
     assert called["stage_4"] is False
+
+
+# ---------------------------------------------------------------------------
+# 5. Driver-supplied ``gbm_config`` propagates to ``fit_gbm``.
+# ---------------------------------------------------------------------------
+
+
+def test_run_stage_4_gbm_config_is_forwarded(tmp_path, monkeypatch):
+    """Backtest drivers can pass a ``GBMConfig`` override so short-window
+    runs (tw=180 → ~180 samples/fold) don't trip the default
+    ``min_samples=500`` threshold and fall back to microclimate.
+    """
+    from kalshibot4.shared.calibration.v2.gbm import GBMConfig
+
+    df = _knyc_df(n_days=8)
+    _write_microclimate_shard(tmp_path, df["date"].tolist())
+
+    captured: dict[str, object] = {}
+
+    def _fake_fit(
+        ensemble_mean,
+        ensemble_std,
+        doy,
+        observations,
+        station="",
+        target="",
+        feature_data=None,
+        gbm_config=None,
+        **kwargs,
+    ):
+        captured["gbm_config"] = gbm_config
+        from kalshibot4.shared.models import EMOSParamsV2
+        return EMOSParamsV2(station=station, target=target)
+
+    def _fake_predict(mu_e, sig_e, doy, params, feature_data=None):
+        return float(mu_e), float(sig_e)
+
+    monkeypatch.setattr(
+        "kalshibot4.shared.calibration.v2.gbm.fit_gbm", _fake_fit
+    )
+    monkeypatch.setattr(
+        "kalshibot4.shared.calibration.v2.gbm.predict_gbm", _fake_predict
+    )
+
+    override = GBMConfig(min_samples=100, n_estimators=50)
+    rb.run_stage_4(
+        np.arange(0, 6),
+        np.arange(6, 8),
+        df,
+        microclimate_root=tmp_path,
+        gbm_config=override,
+    )
+
+    assert captured["gbm_config"] is override
+    assert captured["gbm_config"].min_samples == 100
+    assert captured["gbm_config"].n_estimators == 50
+
+
+def test_run_stage_n_threads_gbm_config_to_stage_4(tmp_path, monkeypatch):
+    """``run_stage_n(4, ..., gbm_config=cfg)`` forwards ``cfg`` to
+    ``run_stage_4``; other stages ignore it.
+    """
+    from kalshibot4.shared.calibration.v2.gbm import GBMConfig
+
+    df = _knyc_df(n_days=8)
+
+    captured: dict[str, object] = {}
+
+    def _fake_stage_4(train_idx, test_idx, df_arg, microclimate_root=None, gbm_config=None):
+        captured["gbm_config"] = gbm_config
+        return np.zeros(len(test_idx)), np.ones(len(test_idx)), "gaussian"
+
+    monkeypatch.setattr(rb, "run_stage_4", _fake_stage_4)
+
+    override = GBMConfig(min_samples=75)
+    rb.run_stage_n(4, np.arange(0, 6), np.arange(6, 8), df, gbm_config=override)
+    assert captured["gbm_config"] is override
+
+
+def test_run_stage_4_without_gbm_config_passes_none(tmp_path, monkeypatch):
+    """Omitting ``gbm_config`` still works; fit_gbm receives None and
+    applies its own defaults. Preserves backward compatibility.
+    """
+    df = _knyc_df(n_days=8)
+    _write_microclimate_shard(tmp_path, df["date"].tolist())
+
+    captured: dict[str, object] = {}
+
+    def _fake_fit(*args, gbm_config=None, **kwargs):
+        captured["gbm_config"] = gbm_config
+        from kalshibot4.shared.models import EMOSParamsV2
+        return EMOSParamsV2()
+
+    def _fake_predict(mu_e, sig_e, doy, params, feature_data=None):
+        return float(mu_e), float(sig_e)
+
+    monkeypatch.setattr(
+        "kalshibot4.shared.calibration.v2.gbm.fit_gbm", _fake_fit
+    )
+    monkeypatch.setattr(
+        "kalshibot4.shared.calibration.v2.gbm.predict_gbm", _fake_predict
+    )
+
+    rb.run_stage_4(
+        np.arange(0, 6),
+        np.arange(6, 8),
+        df,
+        microclimate_root=tmp_path,
+    )
+
+    assert captured["gbm_config"] is None
