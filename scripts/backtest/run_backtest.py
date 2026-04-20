@@ -312,6 +312,61 @@ def run_stage_4(
     return np.array(mus), np.array(sigmas), family
 
 
+def run_stage_5(
+    train_idx: np.ndarray,
+    test_idx: np.ndarray,
+    df: pd.DataFrame,
+    non_gaussian_config=None,
+) -> tuple[np.ndarray, np.ndarray, str]:
+    """Fit Stage 5 non-Gaussian EMOS and predict per-row.
+
+    Calls ``fit_non_gaussian`` + ``predict_non_gaussian_as_forecast`` from
+    ``kalshibot4.shared.calibration.v2.distributions``. The predict sibling
+    returns a ``CalibratedForecast``; we extract ``.mu_cal`` / ``.sigma_cal``
+    to match the harness's ``(mus, sigmas, family)`` contract.
+
+    Stations outside ``NonGaussianConfig.stations`` (default: KDEN, KLAX)
+    silently fall back to Gaussian seasonal EMOS inside ``fit_non_gaussian``;
+    the returned params still flow through the same predict path.
+    """
+    from kalshibot4.shared.calibration.v2.distributions import (
+        fit_non_gaussian,
+        predict_non_gaussian_as_forecast,
+    )
+
+    train = df.iloc[train_idx]
+    test = df.iloc[test_idx]
+    station = df["station"].iloc[0] if "station" in df.columns else ""
+    target = df["target"].iloc[0] if "target" in df.columns else ""
+
+    try:
+        params = fit_non_gaussian(
+            ensemble_mean=train["ensemble_mean"].values,
+            ensemble_std=train["ensemble_std"].values,
+            doy=_date_to_doy(train["date"]),
+            observations=train["obs"].values,
+            station=station,
+            target=target,
+            config=non_gaussian_config,
+        )
+    except ValueError as exc:
+        logger.warning("Stage 5 fit failed: {}; using identity params.", exc)
+        from kalshibot4.shared.models import EMOSParamsV2
+        params = EMOSParamsV2()
+
+    mus, sigmas = [], []
+    for mu_e, sig_e in zip(
+        test["ensemble_mean"].values,
+        test["ensemble_std"].values,
+        strict=False,
+    ):
+        fc = predict_non_gaussian_as_forecast(float(mu_e), float(sig_e), params)
+        mus.append(float(fc.mu_cal))
+        sigmas.append(float(fc.sigma_cal))
+    family = getattr(params, "distribution_family", "gaussian") or "gaussian"
+    return np.array(mus), np.array(sigmas), family
+
+
 def run_stage_n(
     stage: int,
     train_idx: np.ndarray,
@@ -325,8 +380,10 @@ def run_stage_n(
         return run_stage_2(train_idx, test_idx, df)
     if stage == 4:
         return run_stage_4(train_idx, test_idx, df)
-    # Stages 3 / 5: fall back to Stage 2 in offline/fixture mode
-    # (full stage 3 / 5 require live atmospheric covariates).
+    if stage == 5:
+        return run_stage_5(train_idx, test_idx, df)
+    # Stage 3: fall back to Stage 2 in offline/fixture mode
+    # (full Stage 3 requires live atmospheric covariates).
     logger.info("Stage {}: using Stage 2 as proxy in offline/fixture mode.", stage)
     return run_stage_2(train_idx, test_idx, df)
 
