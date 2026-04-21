@@ -53,6 +53,16 @@ resource "aws_iam_role_policy_attachment" "lambda_basic" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 }
 
+# VPC-attached Lambdas need ec2:CreateNetworkInterface / Describe / Delete
+# to manage their ENIs. Both KB4 Lambdas run in the private subnets so they
+# can reach Redis + S3 via VPC endpoints.
+resource "aws_iam_role_policy_attachment" "lambda_vpc" {
+  for_each = { for k, v in local.agents : k => v if v.trust == "lambda" }
+
+  role       = aws_iam_role.agent[each.key].name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+}
+
 # SSM so EC2 agents can be reached via Session Manager (no SSH keys).
 resource "aws_iam_role_policy_attachment" "ssm" {
   for_each = { for k, v in local.agents : k => v if v.trust == "ec2" }

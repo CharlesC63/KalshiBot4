@@ -162,8 +162,8 @@ module "emos_refit" {
 
   environment_variables = {
     S3_BUCKET              = module.s3.bucket_name
-    AWS_REGION             = var.aws_region
     PROMETHEUS_PUSHGATEWAY = local.pushgateway_url
+    # AWS_REGION is reserved by the Lambda runtime and auto-populated.
   }
 }
 
