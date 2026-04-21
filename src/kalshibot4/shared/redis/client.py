@@ -28,9 +28,11 @@ import redis
 from kalshibot4.shared.config import settings
 from kalshibot4.shared.models import (
     SCHEMA_VERSION,
+    SCHEMA_VERSION_V2,
     AlphaWeightRecord,
     CalibratedForecast,
     EMOSParams,
+    EMOSParamsV2,
     MetarObs,
     TradeRecord,
     to_jsonable,
@@ -164,6 +166,33 @@ class RedisClient:
 
     def set_emos_params(self, params: EMOSParams) -> None:
         key = K.emos_params(params.station, params.target)
+        self.conn.set(key, _dumps(params), ex=settings.REDIS_TTL_EMOS_PARAMS)
+
+    # ---- EMOS params v2 (Agent 3 → Agent 1, 4) ----
+    # Separate key family (`emos_params_v2:`) so v1 consumers continue to
+    # read 4-param payloads untouched while v2-aware consumers read the
+    # 10-param seasonal / Stage-1+ coefficients.
+
+    def get_emos_params_v2(self, station: str, target: str) -> EMOSParamsV2 | None:
+        key = K.emos_params_v2(station, target)
+        payload = _loads(self.conn.get(key))
+        if not payload:
+            return None
+        version = payload.get("schema_version")
+        if version is not None and version != SCHEMA_VERSION_V2:
+            logger.warning(
+                "Redis payload %s schema_version=%s != expected %s; skipping",
+                key,
+                version,
+                SCHEMA_VERSION_V2,
+            )
+            return None
+        return EMOSParamsV2(
+            **{k: v for k, v in payload.items() if k in EMOSParamsV2.__dataclass_fields__}
+        )
+
+    def set_emos_params_v2(self, params: EMOSParamsV2) -> None:
+        key = K.emos_params_v2(params.station, params.target)
         self.conn.set(key, _dumps(params), ex=settings.REDIS_TTL_EMOS_PARAMS)
 
     # ---- Alpha weights (Agent 4, 5 → Agent 2) ----

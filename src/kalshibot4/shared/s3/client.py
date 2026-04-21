@@ -29,8 +29,10 @@ from botocore.exceptions import ClientError
 from kalshibot4.shared.config import settings
 from kalshibot4.shared.models import (
     SCHEMA_VERSION,
+    SCHEMA_VERSION_V2,
     AlphaWeightRecord,
     EMOSParams,
+    EMOSParamsV2,
     RiskStateSnapshot,
     TradeRecord,
     TrainingSample,
@@ -145,6 +147,35 @@ class S3Client:
 
     def set_emos_params(self, params: EMOSParams) -> None:
         self._put_json(P.emos_params(params.station, params.target), params)
+
+    # ---- EMOS params v2 (Agent 3 → Agent 1, 4) ----
+    # Lives under `emos_params_v2/` so v1 consumers still read the 4-param
+    # JSON at `emos_params/` untouched. Schema check runs against
+    # SCHEMA_VERSION_V2 instead of SCHEMA_VERSION.
+
+    def get_emos_params_v2(self, station: str, target: str) -> EMOSParamsV2 | None:
+        key = P.emos_params_v2(station, target)
+        raw = self._get_bytes(key)
+        if raw is None:
+            return None
+        payload = json.loads(raw.decode())
+        if not isinstance(payload, dict):
+            return None
+        version = payload.get("schema_version")
+        if version is not None and version != SCHEMA_VERSION_V2:
+            logger.warning(
+                "S3 payload %s schema_version=%s != expected %s; skipping",
+                key,
+                version,
+                SCHEMA_VERSION_V2,
+            )
+            return None
+        return EMOSParamsV2(
+            **{k: v for k, v in payload.items() if k in EMOSParamsV2.__dataclass_fields__}
+        )
+
+    def set_emos_params_v2(self, params: EMOSParamsV2) -> None:
+        self._put_json(P.emos_params_v2(params.station, params.target), params)
 
     # ---- Alpha weights (Agent 4 → Agent 2, 5 at boot) ----
 

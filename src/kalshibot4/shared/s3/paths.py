@@ -18,6 +18,7 @@ Layout (from the 5-agent plan):
 from __future__ import annotations
 
 EMOS_PARAMS_PREFIX = "emos_params/"
+EMOS_PARAMS_V2_PREFIX = "emos_params_v2/"
 ALPHA_STORE_PREFIX = "alpha_store/"
 REPORTS_PREFIX = "reports/"
 RISK_STATE_PREFIX = "risk_state/"
@@ -30,6 +31,10 @@ ALPHA_WEIGHTS_KEY = f"{ALPHA_STORE_PREFIX}weights.json"
 
 def emos_params(station: str, target: str) -> str:
     return f"{EMOS_PARAMS_PREFIX}{station}/{target}.json"
+
+
+def emos_params_v2(station: str, target: str) -> str:
+    return f"{EMOS_PARAMS_V2_PREFIX}{station}/{target}.json"
 
 
 def alpha_report(date: str) -> str:

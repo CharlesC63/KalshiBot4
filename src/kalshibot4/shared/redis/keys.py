@@ -27,6 +27,7 @@ TRADES_LOG_CAP = 100
 ENSEMBLE_PREFIX = "ensemble:"
 METAR_PREFIX = "metar:"
 EMOS_PARAMS_PREFIX = "emos_params:"
+EMOS_PARAMS_V2_PREFIX = "emos_params_v2:"
 ALPHA_WEIGHTS_PREFIX = "alpha_weights:"
 CITY_BRACKETS_PREFIX = "city_date_brackets:"
 CITY_DEPLOYED_PREFIX = "city_deployed_cents:"
@@ -55,6 +56,10 @@ def metar(station: str) -> str:
 
 def emos_params(station: str, target: str) -> str:
     return f"{EMOS_PARAMS_PREFIX}{station}:{target}"
+
+
+def emos_params_v2(station: str, target: str) -> str:
+    return f"{EMOS_PARAMS_V2_PREFIX}{station}:{target}"
 
 
 def alpha_weights(signal_id: str) -> str:

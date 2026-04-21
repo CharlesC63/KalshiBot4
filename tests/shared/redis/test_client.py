@@ -16,6 +16,7 @@ from kalshibot4.shared.models import (
     AlphaWeightRecord,
     CalibratedForecast,
     EMOSParams,
+    EMOSParamsV2,
     MetarObs,
     TradeRecord,
 )
@@ -103,6 +104,48 @@ def test_emos_params_roundtrip(rc: RedisClient) -> None:
     assert out is not None
     assert out.b == 1.05
     assert out.training_n == 30
+
+
+def test_emos_params_v2_roundtrip(rc: RedisClient) -> None:
+    """v2 params with seasonal coefficients round-trip through Redis."""
+    params = EMOSParamsV2(
+        coefficients={
+            "intercept": 0.2,
+            "mu_slope": 1.02,
+            "sin_doy": 0.1,
+            "cos_doy": -0.05,
+            "sin_doy2": 0.01,
+            "cos_doy2": -0.01,
+            "var_intercept": 0.4,
+            "var_slope": 1.1,
+            "var_sin_doy": 0.02,
+            "var_cos_doy": -0.02,
+        },
+        station="KNYC",
+        target="max",
+        training_n=365,
+    )
+    rc.set_emos_params_v2(params)
+    out = rc.get_emos_params_v2("KNYC", "max")
+    assert out is not None
+    assert out.coefficients["mu_slope"] == pytest.approx(1.02)
+    assert out.coefficients["sin_doy"] == pytest.approx(0.1)
+    assert out.training_n == 365
+    # v1 key family is independent — v2 write must not populate v1 slot.
+    assert rc.get_emos_params("KNYC", "max") is None
+
+
+def test_emos_params_v2_missing_returns_none(rc: RedisClient) -> None:
+    assert rc.get_emos_params_v2("KNYC", "max") is None
+
+
+def test_emos_params_v2_schema_mismatch_skips(rc: RedisClient) -> None:
+    rc.conn.set(
+        K.emos_params_v2("KNYC", "max"),
+        '{"coefficients":{"intercept":0,"mu_slope":1},"station":"KNYC",'
+        '"target":"max","schema_version":"0"}',
+    )
+    assert rc.get_emos_params_v2("KNYC", "max") is None
 
 
 def test_alpha_weight_roundtrip(rc: RedisClient) -> None:
