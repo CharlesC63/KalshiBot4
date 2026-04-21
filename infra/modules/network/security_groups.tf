@@ -1,8 +1,8 @@
-# App SG — attached to EC2 agents, Lambdas, and ECS tasks. Allows egress
+# App SG - attached to EC2 agents, Lambdas, and ECS tasks. Allows egress
 # to Redis + internet (HTTPS to Kalshi/Open-Meteo/Synoptic/NWS).
 resource "aws_security_group" "app" {
   name        = "${var.name_prefix}-app"
-  description = "KB4 agent SG — internet egress + Redis"
+  description = "KB4 agent SG - internet egress + Redis"
   vpc_id      = aws_vpc.this.id
 
   egress {
@@ -18,10 +18,10 @@ resource "aws_security_group" "app" {
   }
 }
 
-# Redis SG — only accepts 6379 from the app SG.
+# Redis SG - only accepts 6379 from the app SG.
 resource "aws_security_group" "redis" {
   name        = "${var.name_prefix}-redis"
-  description = "KB4 ElastiCache SG — ingress from app SG only"
+  description = "KB4 ElastiCache SG - ingress from app SG only"
   vpc_id      = aws_vpc.this.id
 
   tags = {
