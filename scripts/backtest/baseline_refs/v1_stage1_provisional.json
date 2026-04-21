@@ -1,8 +1,9 @@
 {
   "schema_version": "CHAMPION_v0.3",
   "generated_at_utc": "2026-04-20T17:45:00+00:00",
+  "last_updated_utc": "2026-04-21T04:30:00+00:00",
   "status": "LOCKED",
-  "status_note": "v0.3 Stage 1 seasonal EMOS (tw=90, walk-forward, 15 stations) locked as champion after Stage 2/4/5 advanced calibration exploration at 1yr training window. Advanced calibration blocked by data volume, not by plumbing. Unlock requires multi-year training data (Issue #36).",
+  "status_note": "v0.3 Stage 1 seasonal EMOS (tw=90, walk-forward, 15 stations, 1yr training) remains the locked champion. 2yr calibration retest partially executed 2026-04-20/21: Stage 4 EMOS-GB was evaluated at tw=180 (v0.6_2yr) and tw=365 (v0.7_2yr) on the full 2yr backfill. Neither beat the 1yr v0.3 overlap-5 champion (1.1324); v0.7_2yr came closest at 1.3235 (+16.9% worse). Stage 1 (v0.3) and Stage 2 (v0.5b) 2yr retests were aborted due to sandbox-suspension limits on long-running Python processes (see KB4_SESSION_LOG.md 2026-04-21 01:56 UTC and 2026-04-21 04:15 UTC). Champion unlock still requires completing the Stage 1/Stage 2 2yr retests (Issue #36).",
   "window": {
     "start": "2024-04-19",
     "end": "2025-04-19"
@@ -16,7 +17,7 @@
   "n_rows_with_crps": 8280,
   "n_rows_nan": 0,
   "data_sources": {
-    "obs": "NOAA ISD (Phase A)",
+    "obs": "NOAA ISD (Phase A); live path NWS METAR as of PR #67 (2026-04-20)",
     "ensembles": "Open-Meteo historical-forecast Pro (merged PR #59) \u2014 3 models: gfs_seamless, ecmwf_ifs025, icon_seamless (pseudo-members)",
     "era5": "Open-Meteo archive Pro (Phase D, merged PR #57)",
     "nbm": "GribStream paid tier (Phase B)"
@@ -93,6 +94,18 @@
       "crps_mean": 1.0751040296572847,
       "crps_median": 0.6677244222055843
     }
+  },
+  "two_year_retest_2026_04_20": {
+    "status": "PARTIAL",
+    "note": "First attempt at validating the 'multi-year unlock' hypothesis. Completed 2 of 5 planned variants; the remaining 3 aborted due to process-persistence limits (see KB4_SESSION_LOG.md). Key finding: Stage 4 EMOS-GB at tw=365 on 2yr data (v0.7_2yr) cut CRPS by 52% vs v0.6 tw=180 on 2yr, confirming that training window matters for GBM \u2014 but still 16.9% worse than the 1yr v0.3 Stage 1 seasonal EMOS baseline.",
+    "data_window": "2024-04-20 \u2192 2025-08-27 (16 months usable; NOAA ISD archive lag caps end date)",
+    "consolidated_dataset": "data/backtest/full_2yr/consolidated/consolidated_clean.parquet (14,842 rows after dropping 7,088 NaN obs rows)",
+    "ran": ["v0.6_2yr tw=180 Stage 4", "v0.7_2yr tw=365 Stage 4"],
+    "aborted": [
+      "v0.3_2yr tw=90 Stage 1 overlap-5 (killed after KDEN/max done on both tw=90 and tw=180 variants)",
+      "v0.3_2yr tw=180 Stage 1 overlap-5 (killed after KDEN/max + KDEN/min done)",
+      "v0.5b_2yr tw=180 Stage 2 overlap-5 (killed during KMIA/max, 3rd of 5 stations)"
+    ]
   },
   "historical_provisional_runs": {
     "v0_2_tw30": {
@@ -231,6 +244,94 @@
         "delta_mean_pct_vs_v0_3_overlap5": 143.49
       },
       "notes": "v0.6: catastrophic GBM overfitting at tw=180. 50 trees \u00d7 31 leaves memorizes 180-sample folds. Difference vs v0.5b (~2.0 CRPS) confirms GBM actually fits \u2014 not a plumbing bug. Advanced calibration requires multi-year training data."
+    },
+    "v0_6_stage4_gbm_tw180_overlap5_2yr": {
+      "schema_version": "PROVISIONAL_v0.6_2yr",
+      "status": "superseded",
+      "generated_at_utc": "2026-04-21T01:18:00+00:00",
+      "config": {
+        "stage": 4,
+        "fold_strategy": "walk_forward",
+        "train_window_days": 180,
+        "calibration_family": "EMOS-GB (LightGBM boosted residual model layered on seasonal EMOS)",
+        "gbm_config": {
+          "min_samples": 100,
+          "num_trees": 50,
+          "num_leaves": 31,
+          "learning_rate": 0.05,
+          "note": "Same GBM config as 1yr v0.6 run \u2014 difference is only the training data window."
+        },
+        "stations": ["KNYC", "KMDW", "KMIA", "KLAX", "KDEN"],
+        "data_window": "2024-04-20 \u2192 2025-08-27 (ISD obs ceiling)",
+        "consolidated_dataset": "data/backtest/full_2yr/consolidated/consolidated_clean.parquet"
+      },
+      "metrics": {
+        "overall": { "crps_mean": 2.540807, "crps_median": 1.284934, "n": 3150 },
+        "by_target": {
+          "max": { "crps_mean": 2.529824, "n": 1575 },
+          "min": { "crps_mean": 2.551790, "n": 1575 }
+        },
+        "by_station": {
+          "KDEN": { "crps_mean": 3.500055, "n": 630 },
+          "KLAX": { "crps_mean": 1.374040, "n": 630 },
+          "KMDW": { "crps_mean": 3.431792, "n": 630 },
+          "KMIA": { "crps_mean": 1.443616, "n": 630 },
+          "KNYC": { "crps_mean": 2.954532, "n": 630 }
+        }
+      },
+      "vs_v0_6_1yr": {
+        "delta_mean_pct": -7.85,
+        "note": "Modest ~7.9% improvement vs 1yr v0.6. More training data helped but far short of matching Stage 1."
+      },
+      "vs_v0_3_overlap5_1yr": {
+        "delta_mean_pct_vs_v0_3_overlap5": 124.37,
+        "note": "Still 2.24x worse than 1yr v0.3 Stage 1 champion overlap-5 reference."
+      },
+      "notes": "v0.6_2yr: repeated v0.6 on 2yr data with identical tw=180. Improved modestly but still severely overfits. GBM needs both more samples AND larger train windows."
+    },
+    "v0_7_stage4_gbm_tw365_overlap5_2yr": {
+      "schema_version": "PROVISIONAL_v0.7_2yr",
+      "status": "superseded",
+      "generated_at_utc": "2026-04-21T01:12:00+00:00",
+      "config": {
+        "stage": 4,
+        "fold_strategy": "walk_forward",
+        "train_window_days": 365,
+        "calibration_family": "EMOS-GB (LightGBM boosted residual model layered on seasonal EMOS)",
+        "gbm_config": {
+          "min_samples": 200,
+          "num_trees": 50,
+          "num_leaves": 31,
+          "learning_rate": 0.05,
+          "note": "min_samples raised to 200 to match the larger tw=365 folds."
+        },
+        "stations": ["KNYC", "KMDW", "KMIA", "KLAX", "KDEN"],
+        "data_window": "2024-04-20 \u2192 2025-08-27",
+        "consolidated_dataset": "data/backtest/full_2yr/consolidated/consolidated_clean.parquet"
+      },
+      "metrics": {
+        "overall": { "crps_mean": 1.323517, "crps_median": 0.804294, "n": 1300 },
+        "by_target": {
+          "max": { "crps_mean": 1.361613, "n": 650 },
+          "min": { "crps_mean": 1.285421, "n": 650 }
+        },
+        "by_station": {
+          "KDEN": { "crps_mean": 1.704748, "n": 260 },
+          "KLAX": { "crps_mean": 0.911257, "n": 260 },
+          "KMDW": { "crps_mean": 1.663513, "n": 260 },
+          "KMIA": { "crps_mean": 0.886334, "n": 260 },
+          "KNYC": { "crps_mean": 1.451732, "n": 260 }
+        }
+      },
+      "vs_v0_6_2yr": {
+        "delta_mean_pct": -47.91,
+        "note": "Large ~48% improvement vs v0.6_2yr tw=180. Training window has dominant effect on GBM calibration CRPS."
+      },
+      "vs_v0_3_overlap5_1yr": {
+        "delta_mean_pct_vs_v0_3_overlap5": 16.88,
+        "note": "Still 16.9% worse than 1yr v0.3 Stage 1 champion overlap-5 reference. Per-station: KLAX 0.911 (vs 1.059 champion, -14%), KMIA 0.886 (vs 0.827, +7%), KDEN 1.705 (vs 1.523, +12%), KMDW 1.664 (vs 1.140, +46%), KNYC 1.452 (vs 1.114, +30%)."
+      },
+      "notes": "v0.7_2yr: first Stage 4 variant closer to Stage 1 champion than to prior Stage 4 runs. Suggests GBM in this codebase is still a net regression overall at 2yr horizon but no longer catastrophic. Stage 1/Stage 2 2yr retests aborted (see two_year_retest_2026_04_20.aborted) \u2014 cannot confirm whether the true 2yr champion is Stage 1 at tw=90, Stage 2 with 2yr, or Stage 4 with more data. Next step: either run Stage 1 2yr on a persistent host, or accept v0.3 1yr as the shipping champion."
     }
   }
 }

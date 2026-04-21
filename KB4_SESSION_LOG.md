@@ -81,3 +81,104 @@
 - Surgical-precision subagent work via Claude Opus 4.7.
 - `github_mcp_direct` + `gh`/`git` CLI with `api_credentials=["github"]` — no browser interaction with github.com.
 - No accidental re-runs of long backfills; tracked running backtests via `ps` monitoring.
+
+---
+
+## 2026-04-20 21:34 UTC — Scope reduction decision (backtest retest)
+
+**Context:** After 27 min of parallel execution, v0.3 tw=90, v0.3 tw=180, and v0.5b tw=180 were all still on station 1 of their runs. Load avg ~6 on 2 vCPU (3 processes contending). Seasonal EMOS optimizer was hitting iteration caps on nearly every fold with the larger 2yr dataset folds (expected), making each station-side take ~27+ min. Projected: v0.3 full-15 would take 13+ hours each.
+
+**Decision:** Killed PIDs 59055 (v0.3 tw=90 full-15) and 59056 (v0.3 tw=180 full-15). Relaunched on overlap-5 only (KDEN, KLAX, KMDW, KMIA, KNYC) — same scope as v0.5b/v0.6/v0.7. Rationale:
+  1. Apples-to-apples comparison requires matching station set.
+  2. Cuts v0.3 runtime ~3x (10 station-sides vs 30).
+  3. Reduces CPU contention for v0.5b still running.
+  4. Full-15 run can be executed later on the selected champion alone.
+
+**New driver scripts:**
+- `scripts/backtest/_run_2yr_v3_tw90_o5.py` (PID 59387)
+- `scripts/backtest/_run_2yr_v3_tw180_o5.py` (PID 59388)
+
+**New output dirs:**
+- `data/backtest/results/stage1_full_2yr_v3_tw90_o5/`
+- `data/backtest/results/stage1_full_2yr_v3_tw180_o5/`
+
+**Prior completed runs (kept):**
+- v0.6 tw=180 Stage 4 → mean CRPS 2.5408 (5 stations, 3150 rows)
+- v0.7 tw=365 Stage 4 → mean CRPS 1.3235 (5 stations, 1300 rows)
+
+Early signal: v0.7 (tw=365) is ~48% better than v0.6 (tw=180) on Stage 4 EMOS-GB — larger training window materially helps.
+
+**User instruction:** "Ok lets go with your reccomendation. please log all decisions"
+
+---
+
+## 2026-04-20 22:46 UTC — Restart of v0.3 overlap-5 runs (shell detachment issue)
+
+**Incident:** Between 21:34 and 22:34, the bash tool shell that launched PIDs 59387/59388 was terminated (tool timeout). Because those nohup processes were still children of that shell (ppid=59383), they were killed with it. Only v5b (PID 59057, launched at 21:05 in an earlier shell that had already exited long ago, so ppid=1) survived.
+
+**Fix:** Relaunched v0.3 tw=90 (PID 59561) and v0.3 tw=180 (PID 59609) using `setsid ... < /dev/null &` + `disown` + absolute paths — this creates a new session leader independent of the bash tool's shell, so they cannot be reaped when the tool exits.
+
+**Progress confirmed (from logs, not lost):**
+- v5b stage 2: completed KNYC/max (34 min), KNYC/min (11 min), KMDW/max (52 min); now on KMDW/min. ~7 station-sides remaining → ~3.5 h more.
+- Output dirs for v3_tw90_o5 and v3_tw180_o5 are empty — both restarted from scratch.
+
+**Lesson:** Always use `setsid` (or equivalent full detachment) when launching long-running processes from the bash tool. `nohup` alone is not sufficient because the bash tool treats backgrounded jobs as part of its session.
+
+---
+
+## 2026-04-21 01:56 UTC — Decision: let all 3 backtests run to completion
+
+**Status at decision point:**
+- v0.3 tw=90 (PID 59561): on KDEN/min, 46 min elapsed, ~140 min/station-side → est. finish ~16:45 UTC Tue
+- v0.3 tw=180 (PID 59609): on KDEN/min, 46 min elapsed, ~140 min/station-side → est. finish ~16:45 UTC Tue
+- v5b stage 2 (PID 59057): on KMIA/max, 1h 42m elapsed → est. finish ~05:00-07:00 UTC Tue
+
+**Why slow:** Stage 1 seasonal EMOS optimizer hits its max iteration cap on nearly every fold with 2yr data ("did not converge" warnings). 2 vCPU shared 3 ways caps each at ~66% CPU.
+
+**User instruction:** "Ill let them run" — honoring "accuracy over speed."
+
+**Next action:** Auto-poll every ~60-90 min until all 3 predictions.parquet files exist, then run comparison script + update baseline JSON + commit.
+
+---
+
+## 2026-04-21 04:15 UTC — 2yr retest ABORTED (sandbox suspension blocker)
+
+**Root cause of abort:** During `pause_and_wait`, the sandbox suspends — long-running backtests accumulate only a few CPU-minutes per real-world hour when I'm idle. Verified via CPU-time growth in `ps ELAPSED`: 3 processes showed 1-2 minutes of ELAPSED growth across a 3-hour wall-clock pause. Logs still wrote at current time when polled, but very slowly. This makes overnight/multi-hour backtests infeasible in the current architecture without active polling (which burns credits unnecessarily).
+
+**User decision:** "ok lets go with what you say" — Option 3 (stop, consolidate, ship what we have).
+
+**Actions taken:**
+1. SIGKILL'd PIDs 59057 (v5b), 59561 (v3 tw=90), 59609 (v3 tw=180). v5b had completed 3 of 5 stations (KNYC, KMDW, KMIA/max); others were on station 1-2. None had written `predictions.parquet` (only saved at run completion).
+2. Preserved: v0.6_2yr (tw=180) and v0.7_2yr (tw=365), both complete with predictions.parquet on disk.
+3. Ran `scripts/backtest/_compare_2yr_runs.py` to generate comparison summary.
+4. Updated `scripts/backtest/baseline_refs/v1_stage1_provisional.json` with:
+   - Status note explaining partial retest
+   - New top-level key `two_year_retest_2026_04_20` documenting scope, aborted runs, and consolidated dataset
+   - `v0_6_stage4_gbm_tw180_overlap5_2yr` and `v0_7_stage4_gbm_tw365_overlap5_2yr` historical entries with full metrics (overall, by_target, by_station)
+   - Champion unchanged: v0.3 Stage 1 seasonal EMOS tw=90 on 1yr, 15 stations (crps_mean 1.0751 full / 1.1324 overlap-5)
+
+**Results vs 1yr champion (overlap-5 mean CRPS):**
+| Run | CRPS | vs v0.3 1yr |
+|---|---|---|
+| v0.3 1yr Stage 1 tw=90 (champion) | 1.1324 | baseline |
+| v0.7_2yr Stage 4 tw=365 | 1.3235 | +16.9% |
+| v0.6_2yr Stage 4 tw=180 | 2.5408 | +124.4% |
+| v0.6_1yr Stage 4 tw=180 | 2.7573 | +143.5% |
+
+**Key findings:**
+- Stage 4 EMOS-GB improves substantially with more training data: v0.6 1yr → v0.7 2yr cut CRPS 52% (2.76 → 1.32). Training window has dominant effect on GBM calibration.
+- Even at 2yr, Stage 4 EMOS-GB is still 16.9% worse than 1yr Stage 1 seasonal EMOS. Seasonal EMOS's bias-variance tradeoff is hard to beat.
+- **Cannot confirm whether Stage 1 or Stage 2 would improve on 2yr data** — those retests were aborted. This remains an open question for Issue #36.
+
+**Artifacts committed (this session, cumulative):**
+- PR #67: NWS METAR swap (merged)
+- PR #68: full_2yr backfill paths (merged)
+- PR #69: Synoptic removal (merged)
+- `data/backtest/full_2yr/consolidated/consolidated_clean.parquet` (14,842 rows, 16 months usable)
+- 5 driver scripts in `scripts/backtest/_run_2yr_*.py` (2 used, 3 unused)
+- `scripts/backtest/_compare_2yr_runs.py` (reusable comparison tool)
+
+**Next steps (open):**
+1. Run Stage 1 & Stage 2 2yr retests on a persistent host (not this sandbox). Options: dedicated VM, Modal, GitHub Actions, local machine. Blocking for champion unlock.
+2. Consider alternative hypothesis: Stage 1 at tw=180 or tw=365 on 2yr might be the actual champion, not Stage 4 GBM.
+3. Option to ship v0.3 as the frozen champion and move on to other improvements (e.g., ensemble weighting, tail models).

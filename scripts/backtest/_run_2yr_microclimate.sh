@@ -27,6 +27,7 @@ LOG="data/backtest/full_2yr/logs/microclimate.log"
 mkdir -p "$OUTPUT_ROOT" "$(dirname "$LOG")"
 
 PYTHON="${PYTHON:-.venv/bin/python}"
+export PYTHONPATH="${PYTHONPATH:-}${PYTHONPATH:+:}."
 
 echo "[_run_2yr_microclimate] stations=$STATIONS window=$START..$END -> $OUTPUT_ROOT" | tee -a "$LOG"
 
