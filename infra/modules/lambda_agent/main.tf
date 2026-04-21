@@ -12,10 +12,9 @@ locals {
   function_name = "${var.name_prefix}-${var.name}"
 }
 
-# Look up the pre-created log group by name (owned by modules/observability).
-data "aws_cloudwatch_log_group" "agent" {
-  name = var.log_group_name
-}
+# Log group is created by modules/observability; we only reference the name.
+# Avoid a data source here because plan-time reads would fail on a fresh
+# workspace where the log group doesn't exist yet (chicken-and-egg).
 
 resource "aws_lambda_function" "this" {
   function_name = local.function_name
@@ -31,7 +30,7 @@ resource "aws_lambda_function" "this" {
 
   logging_config {
     log_format = "JSON"
-    log_group  = data.aws_cloudwatch_log_group.agent.name
+    log_group  = var.log_group_name
   }
 
   dynamic "vpc_config" {

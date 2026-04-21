@@ -25,5 +25,5 @@ output "event_rule_arn" {
 
 output "log_group_name" {
   description = "CloudWatch log group the Lambda writes to."
-  value       = data.aws_cloudwatch_log_group.agent.name
+  value       = var.log_group_name
 }
