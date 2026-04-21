@@ -1,0 +1,94 @@
+name: build-images
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag (default: short SHA of the current commit)"
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "pyproject.toml"
+      - "infra/docker/**"
+      - ".github/workflows/build-images.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Compute image tag
+        id: tag
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build & push Lambda image
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          REPO: kalshibot4-staging-lambdas
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker build \
+            -f infra/docker/Dockerfile.lambda \
+            -t "$REGISTRY/$REPO:$TAG" \
+            -t "$REGISTRY/$REPO:latest" \
+            .
+          docker push "$REGISTRY/$REPO:$TAG"
+          docker push "$REGISTRY/$REPO:latest"
+          echo "Pushed $REGISTRY/$REPO:$TAG"
+
+      - name: Build & push Alpha Miner image
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          REPO: kalshibot4-staging-alpha-miner
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker build \
+            -f infra/docker/Dockerfile.alpha_miner \
+            -t "$REGISTRY/$REPO:$TAG" \
+            -t "$REGISTRY/$REPO:latest" \
+            .
+          docker push "$REGISTRY/$REPO:$TAG"
+          docker push "$REGISTRY/$REPO:latest"
+          echo "Pushed $REGISTRY/$REPO:$TAG"
+
+      - name: Summary
+        run: |
+          {
+            echo "## Images pushed"
+            echo ""
+            echo "- \`kalshibot4-staging-lambdas:${{ steps.tag.outputs.tag }}\`"
+            echo "- \`kalshibot4-staging-alpha-miner:${{ steps.tag.outputs.tag }}\`"
+            echo ""
+            echo "Update Terraform:"
+            echo "\`\`\`"
+            echo "terraform apply -var-file=staging.tfvars \\"
+            echo "  -var='lambda_image_tag=${{ steps.tag.outputs.tag }}' \\"
+            echo "  -var='alpha_miner_image_tag=${{ steps.tag.outputs.tag }}'"
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
