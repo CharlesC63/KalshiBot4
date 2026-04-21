@@ -107,19 +107,31 @@ data "aws_iam_policy_document" "s3_trading" {
 }
 
 data "aws_iam_policy_document" "s3_emos_refit" {
+  # Read training samples (produced by Agent 1 ingestion), read/write
+  # legacy v1 + v2 EMOS params.
+  statement {
+    actions   = ["s3:GetObject"]
+    resources = ["${var.s3_bucket_arn}/training_samples/*"]
+  }
   statement {
     actions = ["s3:GetObject", "s3:PutObject"]
     resources = [
       "${var.s3_bucket_arn}/emos_params/*",
+      "${var.s3_bucket_arn}/emos_params_v2/*",
     ]
   }
+  # ListBucket with prefix conditions for each directory the refit reads.
   statement {
     actions   = ["s3:ListBucket"]
     resources = [var.s3_bucket_arn]
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
-      values   = ["emos_params/*"]
+      values = [
+        "emos_params/*",
+        "emos_params_v2/*",
+        "training_samples/*",
+      ]
     }
   }
 }

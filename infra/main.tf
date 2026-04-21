@@ -17,20 +17,17 @@ module "s3" {
   bucket_name = local.bucket_name
 }
 
-module "redis" {
-  source = "./modules/redis"
-
-  name_prefix        = local.name_prefix
-  node_type          = var.redis_node_type
-  subnet_ids         = module.network.private_subnet_ids
-  security_group_ids = [module.network.redis_security_group_id]
-}
-
+# Redis Cloud (external managed Redis, public internet) — replaces the
+# VPC-internal ElastiCache that used to live here. The REDIS_URL value is
+# stored in Secrets Manager (encrypted, versioned) and also injected directly
+# into agent env vars. Keeping both lets us rotate by updating only the
+# variable + re-deploying, while tooling that only reads Secrets Manager
+# (manual ops scripts, Grafana, etc.) still has a single source of truth.
 module "secrets" {
   source = "./modules/secrets"
 
-  name_prefix      = local.name_prefix
-  redis_auth_token = module.redis.auth_token
+  name_prefix = local.name_prefix
+  redis_url   = var.redis_url
 }
 
 module "iam" {
@@ -162,6 +159,7 @@ module "emos_refit" {
 
   environment_variables = {
     S3_BUCKET              = module.s3.bucket_name
+    REDIS_URL              = var.redis_url
     PROMETHEUS_PUSHGATEWAY = local.pushgateway_url
     # AWS_REGION is reserved by the Lambda runtime and auto-populated.
   }
@@ -229,7 +227,7 @@ module "alpha_miner" {
   image              = "${aws_ecr_repository.alpha_miner.repository_url}:${var.alpha_miner_image_tag}"
 
   env = {
-    REDIS_URL              = "redis://${module.redis.primary_endpoint}:${module.redis.port}/0"
+    REDIS_URL              = var.redis_url
     S3_BUCKET              = local.bucket_name
     AWS_REGION             = var.aws_region
     PROMETHEUS_PUSHGATEWAY = local.pushgateway_url
@@ -257,7 +255,7 @@ module "decay_monitor" {
   }
 
   environment_variables = {
-    REDIS_URL              = "redis://${module.redis.primary_endpoint}:${module.redis.port}/0"
+    REDIS_URL              = var.redis_url
     SLACK_WEBHOOK          = module.secrets.secret_arns["slack_webhook"]
     PROMETHEUS_PUSHGATEWAY = local.pushgateway_url
   }

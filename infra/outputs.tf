@@ -18,16 +18,6 @@ output "app_security_group_id" {
   value       = module.network.app_security_group_id
 }
 
-output "redis_primary_endpoint" {
-  description = "ElastiCache primary endpoint (for REDIS_URL)."
-  value       = module.redis.primary_endpoint
-}
-
-output "redis_port" {
-  description = "ElastiCache port."
-  value       = module.redis.port
-}
-
 output "s3_bucket_name" {
   description = "Durable-artifact bucket (emos_params, alpha_store, reports, risk_state, trade_history)."
   value       = module.s3.bucket_name

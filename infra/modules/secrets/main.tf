@@ -27,13 +27,14 @@ resource "aws_secretsmanager_secret_version" "placeholders" {
   secret_string = "PLACEHOLDER_SET_VIA_CONSOLE"
 }
 
-# Redis AUTH token — only secret TF is authoritative for.
-resource "aws_secretsmanager_secret" "redis_auth" {
-  name        = "${var.name_prefix}/redis_auth_token"
-  description = "ElastiCache AUTH token (rotated by redeploy)"
+# Redis Cloud URL — the only secret TF is authoritative for. Rotate by
+# updating terraform var and re-applying.
+resource "aws_secretsmanager_secret" "redis_url" {
+  name        = "${var.name_prefix}/redis_url"
+  description = "External Redis Cloud URL (redis://default:<pw>@<host>:<port>/<db>)"
 }
 
-resource "aws_secretsmanager_secret_version" "redis_auth" {
-  secret_id     = aws_secretsmanager_secret.redis_auth.id
-  secret_string = var.redis_auth_token
+resource "aws_secretsmanager_secret_version" "redis_url" {
+  secret_id     = aws_secretsmanager_secret.redis_url.id
+  secret_string = var.redis_url
 }
