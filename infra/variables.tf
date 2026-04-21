@@ -22,10 +22,12 @@ variable "availability_zones" {
   default     = ["us-east-1a", "us-east-1b"]
 }
 
-variable "redis_node_type" {
-  description = "ElastiCache node type. t4g.small is the staging default."
+# Redis Cloud (external managed Redis) — we no longer run ElastiCache.
+# URL format: redis://default:<password>@<host>:<port>/0
+variable "redis_url" {
+  description = "Full REDIS_URL for the external Redis (Redis Cloud). Stored in Secrets Manager and injected into agent env vars."
   type        = string
-  default     = "cache.t4g.small"
+  sensitive   = true
 }
 
 variable "s3_bucket_suffix" {
