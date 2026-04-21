@@ -31,7 +31,6 @@ from kalshibot4.shared.kalshi import client as kalshi_client
 from kalshibot4.shared.metrics import prometheus as metrics
 from kalshibot4.shared.redis.client import RedisClient
 
-
 HELD_POSITIONS_KEY = "held_positions"
 
 
