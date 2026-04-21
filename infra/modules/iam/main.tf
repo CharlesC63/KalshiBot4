@@ -73,9 +73,18 @@ resource "aws_iam_role_policy_attachment" "ssm" {
 
 # Scoped S3 policies per agent. Prefix-restricted with s3:* on the bucket.
 data "aws_iam_policy_document" "s3_ingestion" {
+  # Read v1 + v2 EMOS params (predict path)
   statement {
-    actions   = ["s3:GetObject"]
-    resources = ["${var.s3_bucket_arn}/emos_params/*"]
+    actions = ["s3:GetObject"]
+    resources = [
+      "${var.s3_bucket_arn}/emos_params/*",
+      "${var.s3_bucket_arn}/emos_params_v2/*",
+    ]
+  }
+  # Write training samples (consumed by emos_refit Lambda)
+  statement {
+    actions   = ["s3:PutObject"]
+    resources = ["${var.s3_bucket_arn}/training_samples/*"]
   }
   statement {
     actions   = ["s3:ListBucket"]
@@ -83,7 +92,11 @@ data "aws_iam_policy_document" "s3_ingestion" {
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
-      values   = ["emos_params/*"]
+      values = [
+        "emos_params/*",
+        "emos_params_v2/*",
+        "training_samples/*",
+      ]
     }
   }
 }
