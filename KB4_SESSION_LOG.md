@@ -182,3 +182,18 @@ Early signal: v0.7 (tw=365) is ~48% better than v0.6 (tw=180) on Stage 4 EMOS-GB
 1. Run Stage 1 & Stage 2 2yr retests on a persistent host (not this sandbox). Options: dedicated VM, Modal, GitHub Actions, local machine. Blocking for champion unlock.
 2. Consider alternative hypothesis: Stage 1 at tw=180 or tw=365 on 2yr might be the actual champion, not Stage 4 GBM.
 3. Option to ship v0.3 as the frozen champion and move on to other improvements (e.g., ensemble weighting, tail models).
+
+---
+
+## 2026-04-21 04:55 UTC — v0.3 shipped as FROZEN champion; Issue #36 closed
+
+**User decision:** "Ship v0.3 as frozen champion, move on."
+
+**Actions:**
+1. Baseline JSON `status` flipped from `LOCKED` \u2192 `FROZEN`. Status note rewritten to reflect the completed (not pending) training-window investigation.
+2. Posted summary comment on Issue #36 (https://github.com/CharlesC63/KalshiBot4/issues/36#issuecomment-4286001264) and closed it.
+3. Champion permanently: v0.3 Stage 1 seasonal EMOS tw=90, walk-forward, 15 stations, 1yr training. CRPS mean 1.0751 / median 0.6677 (n=8280).
+
+**Outstanding open issues:** #12 (parent) remains open for future non-training-window improvements (ensemble weighting, tail models, distribution families).
+
+**Session closed cleanly.** No subagents running. No orphan processes. All artifacts on main @ df5ccff + upcoming doc commit.

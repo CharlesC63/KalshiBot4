@@ -1,9 +1,9 @@
 {
   "schema_version": "CHAMPION_v0.3",
   "generated_at_utc": "2026-04-20T17:45:00+00:00",
-  "last_updated_utc": "2026-04-21T04:30:00+00:00",
-  "status": "LOCKED",
-  "status_note": "v0.3 Stage 1 seasonal EMOS (tw=90, walk-forward, 15 stations, 1yr training) remains the locked champion. 2yr calibration retest partially executed 2026-04-20/21: Stage 4 EMOS-GB was evaluated at tw=180 (v0.6_2yr) and tw=365 (v0.7_2yr) on the full 2yr backfill. Neither beat the 1yr v0.3 overlap-5 champion (1.1324); v0.7_2yr came closest at 1.3235 (+16.9% worse). Stage 1 (v0.3) and Stage 2 (v0.5b) 2yr retests were aborted due to sandbox-suspension limits on long-running Python processes (see KB4_SESSION_LOG.md 2026-04-21 01:56 UTC and 2026-04-21 04:15 UTC). Champion unlock still requires completing the Stage 1/Stage 2 2yr retests (Issue #36).",
+  "last_updated_utc": "2026-04-21T04:55:00+00:00",
+  "status": "FROZEN",
+  "status_note": "v0.3 Stage 1 seasonal EMOS (tw=90, walk-forward, 15 stations, 1yr training) is the FROZEN champion. Training-window investigation (Issue #36) closed 2026-04-21: 2yr retest at Stage 4 EMOS-GB (v0.6_2yr tw=180 and v0.7_2yr tw=365) confirmed that more training data materially helps Stage 4 (52% CRPS reduction) but does not unseat Stage 1 \u2014 v0.7_2yr is still +16.9% worse than v0.3 1yr on overlap-5. Stage 1/Stage 2 2yr retests were aborted due to sandbox-suspension limits and are deprioritized. Future champion reconsiderations should focus on orthogonal directions (ensemble weighting, tail models, alternative distributions, feature engineering) rather than training-window sweeps.",
   "window": {
     "start": "2024-04-19",
     "end": "2025-04-19"
