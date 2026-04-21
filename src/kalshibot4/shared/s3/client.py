@@ -177,6 +177,47 @@ class S3Client:
     def set_emos_params_v2(self, params: EMOSParamsV2) -> None:
         self._put_json(P.emos_params_v2(params.station, params.target), params)
 
+    def set_emos_params_v2_with_provenance(
+        self, params: EMOSParamsV2, provenance: dict[str, Any]
+    ) -> None:
+        """Write v2 params JSON with a `_provenance` breadcrumb merged in.
+
+        `EMOSParamsV2` does not declare `_provenance` as a dataclass field
+        (it's a side-channel breadcrumb carried only in the serialized JSON,
+        mirroring the live-source refit outputs from
+        ``scripts/backtest/package_emos_params_live.py``). `to_jsonable`
+        drops non-dataclass fields, so we merge the dict in after
+        serialising and write through `_put_bytes` to bypass `_put_json`'s
+        strict schema path.
+        """
+        payload = to_jsonable(params)
+        if not isinstance(payload, dict):  # pragma: no cover - defensive
+            payload = {}
+        payload["_provenance"] = provenance
+        key = P.emos_params_v2(params.station, params.target)
+        body = json.dumps(payload, separators=(",", ":")).encode()
+        self._put_bytes(key, body, "application/json")
+
+    def get_emos_params_v2_raw(self, station: str, target: str) -> dict[str, Any] | None:
+        """Return the raw v2 JSON payload (including `_provenance`), or None.
+
+        The typed :meth:`get_emos_params_v2` filters out non-dataclass keys
+        like `_provenance`; the refit Lambda's overwrite-protection gate
+        needs the raw dict to inspect provenance.source / fitted_date.
+
+        Bypasses `_check_schema` (which compares against the v1
+        `SCHEMA_VERSION=1`) since every v2 blob ships `schema_version=2`.
+        """
+        key = P.emos_params_v2(station, target)
+        raw = self._get_bytes(key)
+        if raw is None:
+            return None
+        try:
+            payload = json.loads(raw.decode())
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return payload if isinstance(payload, dict) else None
+
     # ---- Alpha weights (Agent 4 → Agent 2, 5 at boot) ----
 
     def get_alpha_weights(self) -> dict[str, AlphaWeightRecord]:

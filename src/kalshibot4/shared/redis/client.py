@@ -195,6 +195,39 @@ class RedisClient:
         key = K.emos_params_v2(params.station, params.target)
         self.conn.set(key, _dumps(params), ex=settings.REDIS_TTL_EMOS_PARAMS)
 
+    def set_emos_params_v2_with_provenance(
+        self, params: EMOSParamsV2, provenance: dict[str, Any]
+    ) -> None:
+        """Write v2 params with a `_provenance` breadcrumb merged into the JSON.
+
+        The `EMOSParamsV2` dataclass does not declare `_provenance` as a field
+        (by design — it is a side-channel breadcrumb). `to_jsonable` strips
+        non-dataclass fields, so we merge the dict here after serialising.
+        """
+        key = K.emos_params_v2(params.station, params.target)
+        payload = to_jsonable(params)
+        if not isinstance(payload, dict):  # pragma: no cover - defensive
+            payload = {}
+        payload["_provenance"] = provenance
+        self.conn.set(
+            key,
+            json.dumps(payload, separators=(",", ":")),
+            ex=settings.REDIS_TTL_EMOS_PARAMS,
+        )
+
+    def get_emos_params_v2_raw(self, station: str, target: str) -> dict[str, Any] | None:
+        """Return the raw v2 JSON payload (including `_provenance`) or None.
+
+        Typed `get_emos_params_v2` drops non-dataclass keys such as
+        `_provenance`; callers that need to gate on provenance (e.g. the
+        refit Lambda's overwrite-protection check) use this instead.
+        """
+        key = K.emos_params_v2(station, target)
+        payload = _loads(self.conn.get(key))
+        if not isinstance(payload, dict):
+            return None
+        return payload
+
     # ---- Alpha weights (Agent 4, 5 → Agent 2) ----
 
     def get_alpha_weight(self, signal_id: str) -> AlphaWeightRecord | None:
@@ -330,3 +363,59 @@ class RedisClient:
         if tickers:
             pipe.sadd(K.ACTIVE_TICKERS_KEY, *tickers)
         pipe.execute()
+
+    # ---- NBM / per-model forecasts (Agent 1 → Agent 2) ----
+    #
+    # These are schema-less JSON rows written by the NBM and per-model
+    # fetchers (``agents.ingestion.nbm_fetcher`` /
+    # ``agents.ingestion.per_model_fetcher``). We expose typed getters for
+    # ``mean`` / ``std`` fields only — consumers never need the full dict.
+
+    def _get_model_forecast_field(
+        self, key: str, field: str
+    ) -> float | None:
+        raw = self.conn.get(key)
+        if raw is None:
+            return None
+        try:
+            payload = _loads(raw)
+        except (ValueError, TypeError):
+            logger.warning("Malformed per-model Redis payload for %s", key)
+            return None
+        if not isinstance(payload, dict):
+            return None
+        value = payload.get(field)
+        if value is None:
+            return None
+        try:
+            return float(value)
+        except (ValueError, TypeError):
+            return None
+
+    def get_nbm_forecast_mean(
+        self, station: str, valid_date: str, target: str
+    ) -> float | None:
+        return self._get_model_forecast_field(
+            f"nbm:{station}:{valid_date}:{target}", "mean"
+        )
+
+    def get_nbm_forecast_std(
+        self, station: str, valid_date: str, target: str
+    ) -> float | None:
+        return self._get_model_forecast_field(
+            f"nbm:{station}:{valid_date}:{target}", "std"
+        )
+
+    def get_gfs_forecast_mean(
+        self, station: str, valid_date: str, target: str
+    ) -> float | None:
+        return self._get_model_forecast_field(
+            f"gfs:{station}:{valid_date}:{target}", "mean"
+        )
+
+    def get_ecmwf_forecast_mean(
+        self, station: str, valid_date: str, target: str
+    ) -> float | None:
+        return self._get_model_forecast_field(
+            f"ecmwf:{station}:{valid_date}:{target}", "mean"
+        )

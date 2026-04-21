@@ -90,6 +90,15 @@ def _patch_stations(monkeypatch: pytest.MonkeyPatch, stations: list[str]) -> Non
     )
 
 
+@pytest.fixture(autouse=True)
+def _force_v1_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This legacy test module validates the v1 4-parameter refit path; pin
+    the feature flag so Track H's v2-default dispatcher routes these tests
+    through `_refit_one_v1`.
+    """
+    monkeypatch.setattr(handler_mod, "EMOS_REFIT_TIER", "v1_classical")
+
+
 def test_handler_refits_all_pairs_and_persists_everywhere(
     s3_client: S3Client,
     redis_client: RedisClient,
@@ -122,7 +131,12 @@ def test_handler_refits_all_pairs_and_persists_everywhere(
 
     result = handler_mod.handler({}, None)
 
-    assert result == {"station_target_refit": 4, "skipped": 0, "errors": 0}
+    # Track H added `tier` + `protected` counters to the handler result.
+    assert result["station_target_refit"] == 4
+    assert result["skipped"] == 0
+    assert result["errors"] == 0
+    assert result["tier"] == "v1_classical"
+    assert result.get("protected", 0) == 0
     assert len(fit_calls) == 4
     assert {(c["station"], c["target"]) for c in fit_calls} == {
         ("KNYC", "max"),
