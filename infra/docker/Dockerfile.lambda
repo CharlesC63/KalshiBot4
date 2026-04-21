@@ -12,11 +12,16 @@ FROM public.ecr.aws/lambda/python:3.11
 # The Lambda base image sets LAMBDA_TASK_ROOT=/var/task and adds it to
 # PYTHONPATH, so `pip install --target` is what makes the handler module
 # importable by the runtime shim.
+#
+# --only-binary=:all: forces wheel-only installation so scientific deps
+# (numpy, scipy, pandas) pull prebuilt manylinux wheels instead of trying
+# to compile from source — the Lambda base image has no C toolchain and
+# scipy's meson build would fail without gcc.
 WORKDIR /build
 COPY pyproject.toml ./
 COPY src/ ./src/
 
-RUN pip install --no-cache-dir . --target ${LAMBDA_TASK_ROOT}
+RUN pip install --no-cache-dir --only-binary=:all: . --target ${LAMBDA_TASK_ROOT}
 
 WORKDIR ${LAMBDA_TASK_ROOT}
 
