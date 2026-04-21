@@ -14,6 +14,7 @@ from moto import mock_aws
 from kalshibot4.shared.models import (
     AlphaWeightRecord,
     EMOSParams,
+    EMOSParamsV2,
     RiskStateSnapshot,
     TradeRecord,
     TrainingSample,
@@ -58,6 +59,50 @@ def test_emos_params_roundtrip(s3: S3Client) -> None:
 
 def test_emos_params_missing_returns_none(s3: S3Client) -> None:
     assert s3.get_emos_params("KNYC", "max") is None
+
+
+def test_emos_params_v2_roundtrip(s3: S3Client) -> None:
+    """v2 params with seasonal coefficients round-trip through S3."""
+    params = EMOSParamsV2(
+        coefficients={
+            "intercept": 0.2,
+            "mu_slope": 1.02,
+            "sin_doy": 0.1,
+            "cos_doy": -0.05,
+            "sin_doy2": 0.01,
+            "cos_doy2": -0.01,
+            "var_intercept": 0.4,
+            "var_slope": 1.1,
+            "var_sin_doy": 0.02,
+            "var_cos_doy": -0.02,
+        },
+        station="KNYC",
+        target="max",
+        training_n=365,
+    )
+    s3.set_emos_params_v2(params)
+    out = s3.get_emos_params_v2("KNYC", "max")
+    assert out is not None
+    assert out.coefficients["mu_slope"] == pytest.approx(1.02)
+    assert out.coefficients["sin_doy"] == pytest.approx(0.1)
+    assert out.training_n == 365
+    # v1 and v2 key families are isolated — v2 write must not show up in v1.
+    assert s3.get_emos_params("KNYC", "max") is None
+
+
+def test_emos_params_v2_missing_returns_none(s3: S3Client) -> None:
+    assert s3.get_emos_params_v2("KNYC", "max") is None
+
+
+def test_emos_params_v2_schema_mismatch_skips(s3: S3Client) -> None:
+    s3.conn.put_object(
+        Bucket=BUCKET,
+        Key=P.emos_params_v2("KNYC", "max"),
+        Body=b'{"coefficients":{"intercept":0,"mu_slope":1},"station":"KNYC",'
+        b'"target":"max","schema_version":"0"}',
+        ContentType="application/json",
+    )
+    assert s3.get_emos_params_v2("KNYC", "max") is None
 
 
 def test_alpha_weights_roundtrip(s3: S3Client) -> None:
