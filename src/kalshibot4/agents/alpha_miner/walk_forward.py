@@ -48,6 +48,17 @@ def compute_signal_ic(signal_id: str, trades: list[TradeRecord]) -> float:
 
     Returns 0.0 if fewer than `MIN_TRADES_FOR_IC` trades have both a
     recorded contribution for this signal and a non-pending outcome.
+
+    WARNING — self-sealing feedback loop (see registry.compute_combined_edge):
+    `trade.signal_contributions[sid]` is `edges[sid] * weights[sid] / sum|w|`
+    AT DECISION TIME. For any signal with `|ic| < 0.03` (the measurement
+    floor), its weight is 0 → its stored contribution is always 0 → the
+    `len(set(contributions)) == 1` branch below returns IC=0.0 forever.
+    So IC-floored signals cannot auto-promote via this pipeline; manual
+    Redis writes to `alpha_weights:<sid>` are currently the only way to
+    lift a signal off the floor. Fixing this requires persisting the RAW
+    per-signal edges (unweighted) on TradeRecord, or running a shadow IC
+    computation off those raw edges. Deferred — see KB4_Q1_AUDIT.md.
     """
     contributions: list[float] = []
     outcomes: list[float] = []
