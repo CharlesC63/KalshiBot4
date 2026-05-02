@@ -71,7 +71,7 @@ def _detect_bound_peg(
     parameter order) so the caller can log a single specific reason.
     Returns None if all params are strictly inside their bounds.
     """
-    for name, value, (lo, hi) in zip(_PARAM_NAMES, params_arr, _BOUNDS):
+    for name, value, (lo, hi) in zip(_PARAM_NAMES, params_arr, _BOUNDS, strict=True):
         if abs(value - lo) < _BOUND_PEG_TOL:
             return name, float(value), float(lo)
         if abs(value - hi) < _BOUND_PEG_TOL:

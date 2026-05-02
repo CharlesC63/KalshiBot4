@@ -38,7 +38,6 @@ from typing import Any
 from loguru import logger
 
 from kalshibot4.agents.emos_refit.fit import (
-    MIN_TRAINING_SAMPLES,
     BoundPegRejected,  # FIX-EMOS-2
     fit,
 )
@@ -74,7 +73,7 @@ TARGETS: tuple[str, ...] = ("max", "min")
 MIN_TRAIN_N: int = int(os.environ.get("KB4_EMOS_MIN_TRAIN_N", "30"))
 
 # Minimum training samples for the v2 seasonal fit. The seasonal fitter's
-# own internal guard requires 5 × n_params = 50 for the base 10-coefficient
+# own internal guard requires 5 * n_params = 50 for the base 10-coefficient
 # spec; we enforce a softer floor here so the Lambda can log + skip
 # gracefully rather than raise deep in scipy. Override via env
 # ``EMOS_REFIT_MIN_SAMPLES`` if Track F data lands mid-run with a
@@ -83,7 +82,7 @@ MIN_SAMPLES: int = int(os.getenv("EMOS_REFIT_MIN_SAMPLES", "30"))
 
 # Training window (days) used when reading samples from S3. The default
 # 90d matches what _refit_live_fast.py consumed and comfortably covers
-# the seasonal fitter's 5 × n_params = 50 minimum once the ingestion
+# the seasonal fitter's 5 * n_params = 50 minimum once the ingestion
 # backlog has populated. Override via ``EMOS_REFIT_WINDOW_DAYS``.
 WINDOW_DAYS: int = int(os.getenv("EMOS_REFIT_WINDOW_DAYS", "90"))
 

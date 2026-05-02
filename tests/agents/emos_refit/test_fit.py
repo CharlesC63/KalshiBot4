@@ -7,7 +7,6 @@ data and that the degenerate-input branches behave safely.
 from __future__ import annotations
 
 import numpy as np
-
 import pytest
 
 from kalshibot4.agents.emos_refit import main as handler_mod
