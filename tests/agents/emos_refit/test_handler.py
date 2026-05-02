@@ -97,6 +97,11 @@ def _force_v1_tier(monkeypatch: pytest.MonkeyPatch) -> None:
     through `_refit_one_v1`.
     """
     monkeypatch.setattr(handler_mod, "EMOS_REFIT_TIER", "v1_classical")
+    # FIX-EMOS-2: these legacy tests pre-date the n>=30 hard floor and seed
+    # small training windows (10 days). Pin the floor at MIN_TRAINING_SAMPLES
+    # (5) so the v1 path's behavior under those windows is unchanged here;
+    # the new dedicated floor tests live in test_fit.py.
+    monkeypatch.setattr(handler_mod, "MIN_TRAIN_N", MIN_TRAINING_SAMPLES)
 
 
 def test_handler_refits_all_pairs_and_persists_everywhere(
@@ -113,8 +118,12 @@ def test_handler_refits_all_pairs_and_persists_everywhere(
     _patch_stations(monkeypatch, ["KNYC", "KMIA"])
 
     # Capture fit() calls so we can assert array shapes.
+    # FIX-EMOS-2: the seeded training samples are deterministic (no noise),
+    # so calling the real `fit` produces a c=EPSILON bound peg — rightly
+    # rejected by the new bound-peg detector. This handler test cares
+    # about dispatch + persistence wiring, not optimizer behavior, so we
+    # stub fit() with a clean inside-bounds return.
     fit_calls: list[dict[str, Any]] = []
-    real_fit = handler_mod.fit
 
     def spy_fit(means, stds, obs, station="", target=""):  # type: ignore[no-untyped-def]
         fit_calls.append(
@@ -125,7 +134,17 @@ def test_handler_refits_all_pairs_and_persists_everywhere(
                 "means_shape": means.shape,
             }
         )
-        return real_fit(means, stds, obs, station=station, target=target)
+        return EMOSParams(
+            a=0.5,
+            b=1.05,
+            c=1.0,
+            d=1.2,
+            fitted_date=date.today().isoformat(),
+            station=station,
+            target=target,
+            training_n=len(obs),
+            crps_score=0.42,
+        )
 
     monkeypatch.setattr(handler_mod, "fit", spy_fit)
 
@@ -178,6 +197,24 @@ def test_handler_skips_stations_with_too_few_samples(
 
     _patch_clients(monkeypatch, s3_client, redis_client)
     _patch_stations(monkeypatch, ["KNYC", "KMIA"])
+
+    # FIX-EMOS-2: stub fit() to return clean inside-bounds params — the
+    # deterministic seeded data would otherwise c-peg.
+    monkeypatch.setattr(
+        handler_mod,
+        "fit",
+        lambda means, stds, obs, station="", target="": EMOSParams(
+            a=0.2,
+            b=1.05,
+            c=0.5,
+            d=1.1,
+            fitted_date=date.today().isoformat(),
+            station=station,
+            target=target,
+            training_n=len(obs),
+            crps_score=0.42,
+        ),
+    )
 
     result = handler_mod.handler({}, None)
 
