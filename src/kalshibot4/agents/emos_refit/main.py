@@ -37,7 +37,10 @@ from typing import Any
 
 from loguru import logger
 
-from kalshibot4.agents.emos_refit.fit import MIN_TRAINING_SAMPLES, fit
+from kalshibot4.agents.emos_refit.fit import (
+    BoundPegRejected,  # FIX-EMOS-2
+    fit,
+)
 from kalshibot4.agents.emos_refit.historical_fetcher import (
     fetch_training_arrays,
     fetch_training_arrays_v2,
@@ -46,9 +49,13 @@ from kalshibot4.shared.calibration.v2.seasonal import fit_seasonal
 from kalshibot4.shared.config.loaders import load_stations
 from kalshibot4.shared.metrics.prometheus import (
     AGENT_ERRORS_TOTAL,
+    EMOS_COEF_BOUND_PEGGED_TOTAL,  # FIX-EMOS-2
+    EMOS_COEF_KEPT_TOTAL,  # FIX-EMOS-2
+    EMOS_COEF_SWAPPED_TOTAL,  # FIX-EMOS-2
     EMOS_FIT_CRPS,
     EMOS_FIT_DURATION_SECONDS,
     EMOS_FIT_LAST_SUCCESS_TIMESTAMP,
+    EMOS_REFIT_SKIPPED_TOTAL,  # FIX-EMOS-2
 )
 from kalshibot4.shared.redis.client import RedisClient
 from kalshibot4.shared.s3.client import S3Client
@@ -56,8 +63,17 @@ from kalshibot4.shared.s3.client import S3Client
 AGENT_NAME = "emos_refit"
 TARGETS: tuple[str, ...] = ("max", "min")
 
+# FIX-EMOS-2: Hard floor on training-sample count for the v1 4-param fit.
+# Defaults to 30 (well clear of the 4 free coefficients). Set
+# `KB4_EMOS_MIN_TRAIN_N` smaller (e.g. 5) only for synthetic-data tests.
+# This is the master-plan-flagged "footgun during staging backfill" —
+# the 2026-05-02 06:05 UTC refit fit on n=8 across all 30 station-targets
+# and pegged coefficients to bounds; this floor degrades-safely (skips
+# the fit, keeps prior coefficients) instead of writing garbage.
+MIN_TRAIN_N: int = int(os.environ.get("KB4_EMOS_MIN_TRAIN_N", "30"))
+
 # Minimum training samples for the v2 seasonal fit. The seasonal fitter's
-# own internal guard requires 5 × n_params = 50 for the base 10-coefficient
+# own internal guard requires 5 * n_params = 50 for the base 10-coefficient
 # spec; we enforce a softer floor here so the Lambda can log + skip
 # gracefully rather than raise deep in scipy. Override via env
 # ``EMOS_REFIT_MIN_SAMPLES`` if Track F data lands mid-run with a
@@ -66,7 +82,7 @@ MIN_SAMPLES: int = int(os.getenv("EMOS_REFIT_MIN_SAMPLES", "30"))
 
 # Training window (days) used when reading samples from S3. The default
 # 90d matches what _refit_live_fast.py consumed and comfortably covers
-# the seasonal fitter's 5 × n_params = 50 minimum once the ingestion
+# the seasonal fitter's 5 * n_params = 50 minimum once the ingestion
 # backlog has populated. Override via ``EMOS_REFIT_WINDOW_DAYS``.
 WINDOW_DAYS: int = int(os.getenv("EMOS_REFIT_WINDOW_DAYS", "90"))
 
@@ -155,16 +171,35 @@ def _refit_one_v1(
         return "error"
 
     n = len(obs)
-    if n < MIN_TRAINING_SAMPLES:
+    # FIX-EMOS-2: Hard floor (n >= MIN_TRAIN_N). Was MIN_TRAINING_SAMPLES (5).
+    # Reject under-trained windows BEFORE we waste the optimizer call.
+    # The prior coefficients in S3/Redis remain untouched (degrade-safely).
+    if n < MIN_TRAIN_N:
         logger.warning(
-            f"[{station}/{target}] v1 path: only {n} samples "
-            f"(<{MIN_TRAINING_SAMPLES}); skipping refit"
+            "emos_refit_skipped station={} target={} training_n={} min_required={}",
+            station,
+            target,
+            n,
+            MIN_TRAIN_N,
         )
+        EMOS_REFIT_SKIPPED_TOTAL.labels(station=station, target=target).inc()
+        EMOS_COEF_KEPT_TOTAL.labels(station=station, target=target, reason="undertrained").inc()
         return "skipped"
 
     with EMOS_FIT_DURATION_SECONDS.labels(station=station, target=target).time():
         try:
             params = fit(means, stds, obs, station=station, target=target)
+        except BoundPegRejected as exc:  # FIX-EMOS-2
+            # The optimizer parked a coefficient against its bound. Don't
+            # persist — keep prior coefficients. The warning was already
+            # emitted inside fit(); we just count it and bail.
+            EMOS_COEF_BOUND_PEGGED_TOTAL.labels(
+                station=station, target=target, param=exc.param
+            ).inc()
+            EMOS_COEF_KEPT_TOTAL.labels(
+                station=station, target=target, reason="bound_peg"
+            ).inc()
+            return "skipped"
         except Exception as exc:
             logger.exception(f"[{station}/{target}] v1 fit failed: {exc}")
             AGENT_ERRORS_TOTAL.labels(agent=AGENT_NAME, source="fit").inc()
@@ -180,6 +215,10 @@ def _refit_one_v1(
 
     EMOS_FIT_CRPS.labels(station=station, target=target).set(params.crps_score)
     EMOS_FIT_LAST_SUCCESS_TIMESTAMP.labels(station=station, target=target).set(time.time())
+    # FIX-EMOS-2: Count successful coefficient swaps. Placeholder for FIX-EMOS-3
+    # (which will add a CRPS-improvement gate); for now, every successful
+    # persist increments this counter.
+    EMOS_COEF_SWAPPED_TOTAL.labels(station=station, target=target).inc()
     logger.info(
         f"[{station}/{target}] v1 refit OK n={n} a={params.a:.3f} b={params.b:.3f} "
         f"c={params.c:.3f} d={params.d:.3f} CRPS={params.crps_score:.4f}"
@@ -222,10 +261,21 @@ def _refit_one_v2(
 
     n = len(obs)
     if n < MIN_SAMPLES:
+        # FIX-EMOS-2: Emit the same emos_refit_skipped counter + structured
+        # warning line that the v1 path emits, so downstream alerting (CW
+        # log-metric-filter on the "emos_refit_skipped" token) catches
+        # under-trained skips regardless of tier.
         logger.warning(
-            f"[{station}/{target}] v2 path: only {n} samples "
-            f"(<{MIN_SAMPLES}); skipping refit"
+            "emos_refit_skipped station={} target={} training_n={} min_required={}",
+            station,
+            target,
+            n,
+            MIN_SAMPLES,
         )
+        EMOS_REFIT_SKIPPED_TOTAL.labels(station=station, target=target).inc()
+        EMOS_COEF_KEPT_TOTAL.labels(
+            station=station, target=target, reason="undertrained"
+        ).inc()
         return "skipped"
 
     # ---- Fit v2 seasonal NGR ---------------------------------------

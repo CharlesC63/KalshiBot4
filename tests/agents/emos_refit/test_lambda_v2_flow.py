@@ -350,10 +350,30 @@ def test_v1_classical_tier_still_writes_v1_keys(
     redis_client: RedisClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from kalshibot4.shared.models import EMOSParams
+
     _seed_window(s3_client, "KNYC", "max", days=40)
     _patch_clients(monkeypatch, s3_client, redis_client)
     _patch_stations(monkeypatch, ["KNYC"])
     monkeypatch.setattr(handler_mod, "EMOS_REFIT_TIER", "v1_classical")
+    # FIX-EMOS-2: deterministic seed data c-pegs the real fit. This test
+    # cares about tier dispatch + v1 key persistence — stub `fit` to a
+    # clean inside-bounds return.
+    monkeypatch.setattr(
+        handler_mod,
+        "fit",
+        lambda means, stds, obs, station="", target="": EMOSParams(
+            a=0.3,
+            b=1.04,
+            c=0.7,
+            d=1.3,
+            fitted_date=date.today().isoformat(),
+            station=station,
+            target=target,
+            training_n=len(obs),
+            crps_score=0.55,
+        ),
+    )
 
     result = handler_mod.handler({}, None)
     assert result["tier"] == "v1_classical"

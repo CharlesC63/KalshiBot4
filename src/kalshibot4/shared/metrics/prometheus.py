@@ -90,6 +90,41 @@ orderbook_snapshot_s3_errors = Counter(
     "Orderbook snapshot S3 write failures.",
     ["reason"],  # reason=write|loop
 )
+# Subscription reconciler + in-process discovery loop (in-flight WS universe).
+TRADING_SUBSCRIPTION_SUBS_TOTAL = Counter(
+    "kb4_trading_subscription_subs_total",
+    "WS subscribes issued by the subscription reconciler.",
+)
+TRADING_SUBSCRIPTION_UNSUBS_TOTAL = Counter(
+    "kb4_trading_subscription_unsubs_total",
+    "WS unsubscribes issued by the subscription reconciler.",
+)
+TRADING_DISCOVERY_ADDED_TOTAL = Counter(
+    "kb4_trading_discovery_added_total",
+    "Tickers added to active_tickers by the discovery loop.",
+)
+TRADING_DISCOVERY_UNIVERSE_SIZE = Gauge(
+    "kb4_trading_discovery_universe_size",
+    "Total markets discovered from Kalshi REST (open).",
+)
+
+# ---- Alpha portfolio self-heal (KB4 ops hardening, Apr 2026) ----
+# Owned by the trading agent's startup sanity check + in-loop watchdog.
+# `kb4_alpha_portfolio_healthy` is 1 when active_count >= 4 and
+# sum_abs_weights >= 0.5; otherwise 0 (and the trading loop blocks).
+
+ALPHA_PORTFOLIO_HEALTHY = Gauge(
+    "kb4_alpha_portfolio_healthy",
+    "1 if the live alpha_weights:* portfolio passes the self-heal gate, else 0.",
+)
+ALPHA_ACTIVE_COUNT = Gauge(
+    "kb4_alpha_active_count",
+    "Number of alpha signals with a non-zero live weight in Redis.",
+)
+ALPHA_SUM_ABS_WEIGHTS = Gauge(
+    "kb4_alpha_sum_abs_weights",
+    "Sum of |weight| across all alpha_weights:* records in Redis.",
+)
 
 # ---- Agent 3: EMOS Refitter ----
 
@@ -114,6 +149,34 @@ EMOS_STAGE_FALLBACK_TOTAL = Counter(
     "Stage 1 when microclimate features are unavailable, or Stage 3 using "
     "the pooled estimator for an under-sampled regime).",
     ["station", "target", "from", "to"],
+)
+# FIX-EMOS-2: refit-safety counters. The v1 4-param L-BFGS-B fit can
+# produce garbage when the training window is too short (n=8 across all
+# 30 station-targets on 2026-05-02 yielded coefficients pegged against
+# their bounds). These counters surface those failure modes:
+#   * RefitSkipped  — n < KB4_EMOS_MIN_TRAIN_N (default 30)
+#   * BoundPegged   — a/b/c/d landed within 1e-3 of an L-BFGS-B bound
+#   * Swapped       — fit succeeded AND was persisted (S3 + Redis)
+#   * Kept          — fit was rejected by either gate; prior coef retained
+EMOS_REFIT_SKIPPED_TOTAL = Counter(
+    "kb4_emos_refit_skipped_total",
+    "EMOS refits skipped because training_n < MIN_TRAIN_N floor.",
+    ["station", "target"],
+)
+EMOS_COEF_BOUND_PEGGED_TOTAL = Counter(
+    "kb4_emos_coef_bound_pegged_total",
+    "EMOS fits rejected because L-BFGS-B parked a coefficient at its bound.",
+    ["station", "target", "param"],  # param=a|b|c|d
+)
+EMOS_COEF_SWAPPED_TOTAL = Counter(
+    "kb4_emos_coef_swapped_total",
+    "EMOS fits successfully persisted to S3 + Redis (coefficients swapped).",
+    ["station", "target"],
+)
+EMOS_COEF_KEPT_TOTAL = Counter(
+    "kb4_emos_coef_kept_total",
+    "EMOS prior coefficients retained because the new fit was rejected.",
+    ["station", "target", "reason"],  # reason=undertrained|bound_peg
 )
 
 # ---- Agent 4: Alpha Miner ----
