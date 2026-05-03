@@ -38,8 +38,12 @@ from typing import Any
 from loguru import logger
 
 from kalshibot4.agents.emos_refit.fit import (
+    HOLDOUT_DAYS,  # FIX-EMOS-3
+    HOLDOUT_MIN_IMPROVEMENT_RATIO,  # FIX-EMOS-3
     BoundPegRejected,  # FIX-EMOS-2
+    _coerce_coefficients,  # FIX-EMOS-3
     fit,
+    score_v2_holdout_crps,  # FIX-EMOS-3
 )
 from kalshibot4.agents.emos_refit.historical_fetcher import (
     fetch_training_arrays,
@@ -50,8 +54,8 @@ from kalshibot4.shared.config.loaders import load_stations
 from kalshibot4.shared.metrics.prometheus import (
     AGENT_ERRORS_TOTAL,
     EMOS_COEF_BOUND_PEGGED_TOTAL,  # FIX-EMOS-2
-    EMOS_COEF_KEPT_TOTAL,  # FIX-EMOS-2
-    EMOS_COEF_SWAPPED_TOTAL,  # FIX-EMOS-2
+    EMOS_COEF_KEPT_TOTAL,  # FIX-EMOS-2 / FIX-EMOS-3
+    EMOS_COEF_SWAPPED_TOTAL,  # FIX-EMOS-2 / FIX-EMOS-3
     EMOS_FIT_CRPS,
     EMOS_FIT_DURATION_SECONDS,
     EMOS_FIT_LAST_SUCCESS_TIMESTAMP,
@@ -278,15 +282,39 @@ def _refit_one_v2(
         ).inc()
         return "skipped"
 
-    # ---- Fit v2 seasonal NGR ---------------------------------------
+    # ---- FIX-EMOS-3: split off the most recent HOLDOUT_DAYS for ----
+    # ----            out-of-sample CRPS validation. ----------------
+    # Training arrays are sorted ascending by valid_date (see
+    # S3Client.list_training_samples), so the holdout window is the
+    # tail slice. Require at least HOLDOUT_DAYS+MIN_SAMPLES rows so
+    # the train slice still satisfies the seasonal fitter's internal
+    # 5*n_params guard.
+    if n < HOLDOUT_DAYS + MIN_SAMPLES:
+        logger.warning(
+            f"[{station}/{target}] v2 path: only {n} samples — need "
+            f">= {HOLDOUT_DAYS + MIN_SAMPLES} for holdout gate; skipping refit"
+        )
+        return "skipped"
+
+    train_slice = slice(0, n - HOLDOUT_DAYS)
+    holdout_slice = slice(n - HOLDOUT_DAYS, n)
+    means_train, stds_train, doy_train, obs_train = (
+        means[train_slice], stds[train_slice], doy[train_slice], obs[train_slice]
+    )
+    means_hold, stds_hold, doy_hold, obs_hold = (
+        means[holdout_slice], stds[holdout_slice], doy[holdout_slice], obs[holdout_slice]
+    )
+    holdout_n = int(len(obs_hold))
+
+    # ---- Fit v2 seasonal NGR on the train slice -------------------
     fitted_date_iso = today.isoformat()
     with EMOS_FIT_DURATION_SECONDS.labels(station=station, target=target).time():
         try:
             params = fit_seasonal(
-                ensemble_mean=means,
-                ensemble_std=stds,
-                doy=doy,
-                observations=obs,
+                ensemble_mean=means_train,
+                ensemble_std=stds_train,
+                doy=doy_train,
+                observations=obs_train,
                 station=station,
                 target=target,
                 fitted_date=fitted_date_iso,
@@ -303,32 +331,109 @@ def _refit_one_v2(
             AGENT_ERRORS_TOTAL.labels(agent=AGENT_NAME, source="fit").inc()
             return "error"
 
-    # ---- Persist with provenance breadcrumb ------------------------
+    crps_train = float(params.crps_score)
+
+    # ---- FIX-EMOS-3: out-of-sample CRPS gate ----------------------
+    # Score new coefficients on the held-out 7-day window; compare to
+    # existing v2 coefficients (if any) on the SAME window. Only swap
+    # when the new fit beats the old by >=5% relative CRPS. Otherwise
+    # keep the old coefficients on disk and emit a `crps_no_improvement`
+    # log line + `emos_coef_kept` counter so this lands in CloudWatch.
+    try:
+        crps_holdout_new = score_v2_holdout_crps(
+            params.coefficients, means_hold, stds_hold, doy_hold, obs_hold
+        )
+    except Exception as exc:
+        logger.exception(
+            f"[{station}/{target}] FIX-EMOS-3 holdout score (new) failed: {exc}"
+        )
+        AGENT_ERRORS_TOTAL.labels(agent=AGENT_NAME, source="holdout").inc()
+        return "error"
+
+    existing_coefs = _coerce_coefficients(existing)
+    first_run = existing_coefs is None
+    if first_run:
+        crps_holdout_old = float("inf")
+        decision = "swap"
+        decision_reason = "crps_first_run"
+    else:
+        try:
+            crps_holdout_old = score_v2_holdout_crps(
+                existing_coefs or {}, means_hold, stds_hold, doy_hold, obs_hold
+            )
+        except Exception as exc:
+            logger.exception(
+                f"[{station}/{target}] FIX-EMOS-3 holdout score (old) failed: {exc}"
+            )
+            AGENT_ERRORS_TOTAL.labels(agent=AGENT_NAME, source="holdout").inc()
+            return "error"
+        if crps_holdout_new < HOLDOUT_MIN_IMPROVEMENT_RATIO * crps_holdout_old:
+            decision = "swap"
+            decision_reason = "crps_improved"
+        else:
+            decision = "keep"
+            decision_reason = "crps_no_improvement"
+
+    if decision == "keep":
+        # FIX-EMOS-3: holdout gate rejection, surfaced via the same
+        # `emos_coef_kept_total{reason=...}` counter as FIX-EMOS-2's
+        # undertrained / bound_peg paths.
+        EMOS_COEF_KEPT_TOTAL.labels(
+            station=station, target=target, reason=decision_reason
+        ).inc()
+        logger.warning(
+            f"[{station}/{target}] FIX-EMOS-3 {decision_reason}: "
+            f"crps_old={crps_holdout_old:.4f} crps_new={crps_holdout_new:.4f} "
+            f"ratio={crps_holdout_new / crps_holdout_old:.4f} "
+            f"(threshold<{HOLDOUT_MIN_IMPROVEMENT_RATIO}) holdout_n={holdout_n} — "
+            f"keeping existing coefficients"
+        )
+        # Do NOT touch S3 / Redis — old coefs stay live. Still bump the
+        # last-success timestamp so monitors don't flag a stuck refitter.
+        EMOS_FIT_LAST_SUCCESS_TIMESTAMP.labels(station=station, target=target).set(time.time())
+        return "kept"
+
+    # decision == "swap" — persist new coefficients
     provenance = {
         "source": "lambda_refit",
         "fitted_date": fitted_date_iso,
-        "training_n": int(n),
+        "training_n": int(n - HOLDOUT_DAYS) if not first_run else int(n - HOLDOUT_DAYS),
         "tier": EMOS_REFIT_TIER,
         "forecast_lead_class": "d1",
         "forecast_source": "ensemble-api.open-meteo.com/v1/ensemble (live)",
         "min_samples_guard": MIN_SAMPLES,
+        # FIX-EMOS-3 breadcrumbs
+        "holdout_days": HOLDOUT_DAYS,
+        "holdout_min_improvement_ratio": HOLDOUT_MIN_IMPROVEMENT_RATIO,
+        "holdout_decision": decision_reason,
+    }
+    extra_fields = {
+        # FIX-EMOS-3: top-level observability keys (per acceptance criteria).
+        "crps_train": crps_train,
+        "crps_holdout": crps_holdout_new,
+        "holdout_n": holdout_n,
     }
     try:
-        s3.set_emos_params_v2_with_provenance(params, provenance)
+        s3.set_emos_params_v2_with_provenance(
+            params, provenance, extra_fields=extra_fields
+        )
         redis_client.set_emos_params_v2_with_provenance(params, provenance)
     except Exception as exc:
         logger.exception(f"[{station}/{target}] v2 persist failed: {exc}")
         AGENT_ERRORS_TOTAL.labels(agent=AGENT_NAME, source="persist").inc()
         return "error"
 
+    EMOS_COEF_SWAPPED_TOTAL.labels(station=station, target=target).inc()
     EMOS_FIT_CRPS.labels(station=station, target=target).set(params.crps_score)
     EMOS_FIT_LAST_SUCCESS_TIMESTAMP.labels(station=station, target=target).set(time.time())
     logger.info(
-        f"[{station}/{target}] v2 refit OK n={n} "
+        f"[{station}/{target}] v2 refit OK ({decision_reason}) n_train={n - HOLDOUT_DAYS} "
+        f"holdout_n={holdout_n} "
         f"intercept={params.coefficients.get('intercept', 0.0):+.3f} "
         f"mu_slope={params.coefficients.get('mu_slope', 1.0):.3f} "
         f"var_intercept={params.coefficients.get('var_intercept', 1.0):.3f} "
-        f"CRPS={params.crps_score:.4f}"
+        f"crps_train={crps_train:.4f} crps_holdout_new={crps_holdout_new:.4f} "
+        f"crps_holdout_old={crps_holdout_old:.4f}"
     )
     return "refit"
 
@@ -356,7 +461,9 @@ def handler(event: dict, context: Any) -> dict:
         pairs = _station_target_pairs()
         today = datetime.now(UTC).date()
 
-        counts = {"refit": 0, "skipped": 0, "protected": 0, "error": 0}
+        # FIX-EMOS-3: "kept" added to outcome set when the holdout gate
+        # decides the new fit doesn't beat the existing coefs by >=5%.
+        counts = {"refit": 0, "kept": 0, "skipped": 0, "protected": 0, "error": 0}
         for station, target in pairs:
             outcome = _refit_one(station, target, s3, redis_client, today=today)
             counts[outcome] = counts.get(outcome, 0) + 1
@@ -364,6 +471,7 @@ def handler(event: dict, context: Any) -> dict:
         result = {
             "tier": EMOS_REFIT_TIER,
             "station_target_refit": counts["refit"],
+            "station_target_kept": counts["kept"],  # FIX-EMOS-3
             "skipped": counts["skipped"],
             "protected": counts["protected"],
             "errors": counts["error"],

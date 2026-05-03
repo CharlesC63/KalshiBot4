@@ -178,7 +178,10 @@ class S3Client:
         self._put_json(P.emos_params_v2(params.station, params.target), params)
 
     def set_emos_params_v2_with_provenance(
-        self, params: EMOSParamsV2, provenance: dict[str, Any]
+        self,
+        params: EMOSParamsV2,
+        provenance: dict[str, Any],
+        extra_fields: dict[str, Any] | None = None,
     ) -> None:
         """Write v2 params JSON with a `_provenance` breadcrumb merged in.
 
@@ -189,11 +192,19 @@ class S3Client:
         drops non-dataclass fields, so we merge the dict in after
         serialising and write through `_put_bytes` to bypass `_put_json`'s
         strict schema path.
+
+        FIX-EMOS-3: ``extra_fields`` carries top-level observability keys
+        (``crps_train``, ``crps_holdout``, ``holdout_n``) emitted by the
+        out-of-sample CRPS validation gate. Kept off the dataclass so the
+        v2 schema doesn't churn for a Lambda-only side-channel.
         """
         payload = to_jsonable(params)
         if not isinstance(payload, dict):  # pragma: no cover - defensive
             payload = {}
         payload["_provenance"] = provenance
+        if extra_fields:  # FIX-EMOS-3
+            for key_, val_ in extra_fields.items():
+                payload[key_] = val_
         key = P.emos_params_v2(params.station, params.target)
         body = json.dumps(payload, separators=(",", ":")).encode()
         self._put_bytes(key, body, "application/json")
