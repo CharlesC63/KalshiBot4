@@ -1,0 +1,58 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "Logs",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": "arn:aws:logs:us-east-1:569016464204:*"
+    },
+    {
+      "Sid": "PutCwMetric",
+      "Effect": "Allow",
+      "Action": "cloudwatch:PutMetricData",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "cloudwatch:namespace": "KB4/Calibration"
+        }
+      }
+    },
+    {
+      "Sid": "ReadKalshiSecrets",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": [
+        "arn:aws:secretsmanager:us-east-1:569016464204:secret:kalshibot4-staging/kalshi_api_key-*",
+        "arn:aws:secretsmanager:us-east-1:569016464204:secret:kalshibot4-staging/kalshi_private_key-*"
+      ]
+    },
+    {
+      "Sid": "WriteAuditToS3",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::kalshibot4-staging/calibration_audits/*"
+    },
+    {
+      "Sid": "ListTrainingSamplesFix4",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::kalshibot4-staging",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": ["training_samples/*", "training_samples"]
+        }
+      }
+    },
+    {
+      "Sid": "PublishAlerts",
+      "Effect": "Allow",
+      "Action": "sns:Publish",
+      "Resource": "arn:aws:sns:us-east-1:569016464204:kb4-alerts"
+    }
+  ]
+}
