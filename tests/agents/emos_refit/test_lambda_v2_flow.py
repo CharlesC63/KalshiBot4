@@ -454,7 +454,7 @@ def test_fetch_training_arrays_v2_returns_doy(
                 observation=67.0 + i,
             )
         )
-    means, stds, doy, obs = fetch_training_arrays_v2(
+    means, _stds, doy, obs = fetch_training_arrays_v2(
         s3_client, "KNYC", "max", now=anchor
     )
     assert means.shape == (5,)

@@ -112,7 +112,7 @@ class Settings(BaseSettings):
     # --- Safety ---
     DRY_RUN: bool = True
 
-    # --- FIX-EMOS-7 tail calibration (post-hoc σ-transform wrapper) ---
+    # --- FIX-EMOS-7 tail calibration (post-hoc sigma-transform wrapper) ---
     # Wraps `compute_settlement_probability` with two evaluation-time only
     # transforms: per-(station,target) variance inflation (k_st clipped to
     # [1.0, TAIL_CAL_INFLATION_CAP]) and Student-t df=TAIL_CAL_DF for the

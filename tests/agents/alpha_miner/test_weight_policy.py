@@ -144,10 +144,10 @@ def test_measured_negative_ic_deactivates() -> None:
 
 def test_probation_caps_weight_at_half_of_ic() -> None:
     """Factory-activated signals are on probation for 14 days and must
-    never exceed 0.5 × |IC| even if the raw computation says otherwise."""
+    never exceed 0.5 * |IC| even if the raw computation says otherwise."""
     plan = {"cand_new_sig": _plan_rec("cand_new_sig", ic=0.15, probation=True)}
-    # Only one signal → denom = 0.15 → raw weight = 1.0. But probation
-    # cap of 0.5 × 0.15 = 0.075 must win.
+    # Only one signal -> denom = 0.15 -> raw weight = 1.0. But probation
+    # cap of 0.5 * 0.15 = 0.075 must win.
     decision = decide("cand_new_sig", {"cand_new_sig": 0.15}, {}, plan, denom=0.15)
     assert decision.probation_capped is True
     assert decision.new_record.weight == pytest.approx(0.075)
@@ -209,7 +209,7 @@ def test_update_weights_safe_reproduces_the_regression_scenario() -> None:
         "asos_rounding": 0.0,         # insufficient (preserve)
     }
 
-    new, decisions = update_weights_safe(current, ics, plan)
+    new, _decisions = update_weights_safe(current, ics, plan)
 
     # emos_edge: measured and updated.
     assert new["emos_edge"].ic == 0.19
@@ -274,7 +274,7 @@ def test_update_weights_safe_marks_all_decisions() -> None:
         "b": _rec("b", 0.3, 0.3),
     }
     ics = {"a": 0.2, "b": 0.0}
-    new, decisions = update_weights_safe(current, ics, {})
+    _new, decisions = update_weights_safe(current, ics, {})
     sids = {d.signal_id for d in decisions}
     assert sids == {"a", "b"}
     by = {d.signal_id: d for d in decisions}

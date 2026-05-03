@@ -166,7 +166,7 @@ def _stub_fit_seasonal(monkeypatch: pytest.MonkeyPatch, *, train_crps: float) ->
             station=station,
             target=target,
             fitted_date=fitted_date,
-            training_n=int(len(observations)),
+            training_n=len(observations),
             crps_score=float(train_crps),
         )
 
