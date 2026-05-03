@@ -146,7 +146,9 @@ def _stub_fit_seasonal(monkeypatch: pytest.MonkeyPatch, *, train_crps: float) ->
     the seasonal-fitter optimiser is bypassed entirely."""
 
     def _fake_fit(*, ensemble_mean, ensemble_std, doy, observations,
-                  station="", target="", fitted_date=""):
+                  station="", target="", fitted_date="",
+                  config=None, extra_mu_features=None, extra_var_features=None,
+                  old_coefs=None):  # FIX-V2-PRIORS adaptive ridge
         return EMOSParamsV2(
             coefficients={
                 "intercept": 99.0,  # distinct from the seeded 0.5 so we can
