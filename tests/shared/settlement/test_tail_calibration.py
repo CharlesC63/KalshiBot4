@@ -8,7 +8,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from scipy.stats import norm, t as student_t
+from scipy.stats import norm
+from scipy.stats import t as student_t
 
 from kalshibot4.shared.models import CalibratedForecast, EMOSParams
 from kalshibot4.shared.settlement.intelligence import compute_settlement_probability

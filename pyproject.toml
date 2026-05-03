@@ -115,6 +115,8 @@ ignore = ["E501"]
 "tests/backtest/**" = ["RUF001", "RUF002", "RUF003"]
 "tests/shared/calibration/v2/**" = ["RUF001", "RUF002", "RUF003"]
 "tests/integration/test_v2_end_to_end.py" = ["RUF001", "RUF002", "RUF003"]
+"src/kalshibot4/shared/settlement/tail_calibration.py" = ["RUF001", "RUF002", "RUF003"]
+"tests/shared/settlement/test_tail_calibration.py" = ["RUF001", "RUF002", "RUF003"]
 
 [tool.mypy]
 python_version = "3.11"
