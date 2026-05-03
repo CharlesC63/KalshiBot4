@@ -304,7 +304,7 @@ def _refit_one_v2(
     means_hold, stds_hold, doy_hold, obs_hold = (
         means[holdout_slice], stds[holdout_slice], doy[holdout_slice], obs[holdout_slice]
     )
-    holdout_n = int(len(obs_hold))
+    holdout_n = len(obs_hold)
 
     # ---- Fit v2 seasonal NGR on the train slice -------------------
     # FIX-V2-PRIORS adaptive ridge: pass previously-saved coefficients
@@ -404,7 +404,7 @@ def _refit_one_v2(
     provenance = {
         "source": "lambda_refit",
         "fitted_date": fitted_date_iso,
-        "training_n": int(n - HOLDOUT_DAYS) if not first_run else int(n - HOLDOUT_DAYS),
+        "training_n": n - HOLDOUT_DAYS,
         "tier": EMOS_REFIT_TIER,
         "forecast_lead_class": "d1",
         "forecast_source": "ensemble-api.open-meteo.com/v1/ensemble (live)",

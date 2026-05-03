@@ -17,7 +17,7 @@ Signals are enumerated from the **union** of:
 This ensures the miner:
   * Never wipes a plan-only signal that lacks registry-side compute, and
   * Never overwrites a probation signal's weight without respecting the
-    ``probation=True`` cap (new weight ≤ 0.5 × |IC|).
+    ``probation=True`` cap (new weight <= 0.5 * |IC|).
 
 Exit codes: 0 on success, 1 on any handled failure (ECS retries via
 EventBridge on non-zero exit).
@@ -264,7 +264,7 @@ def run(argv: list[str] | None = None) -> None:
                 print(
                     f"{d.signal_id:<40} {d.status.value:<14} "
                     f"{old_w:>10.4f} {d.new_record.weight:>10.4f} "
-                    f"{str(old_a):>10} {str(d.new_record.is_active):>10} "
+                    f"{old_a!s:>10} {d.new_record.is_active!s:>10} "
                     f"{(d.new_record.ic or 0.0):>+8.4f}"
                 )
             elapsed = time.time() - started_at

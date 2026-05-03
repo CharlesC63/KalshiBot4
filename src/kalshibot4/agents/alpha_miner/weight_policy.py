@@ -22,7 +22,7 @@ result as one of:
                            preserve the existing record unchanged.
 
 Probation signals (per the plan file) cap their new weight to
-``0.5 × |computed IC|`` and never get promoted off probation by the
+``0.5 * |computed IC|`` and never get promoted off probation by the
 miner. Promotion is a separate pipeline (``scripts/factory/promote_probation.py``).
 
 Health-check-style deactivation (persistent sign flip / magnitude drop
@@ -51,7 +51,7 @@ from kalshibot4.shared.models import AlphaWeightRecord
 INSUFFICIENT_IC_SENTINEL = 0.0
 
 
-class ICStatus(str, Enum):
+class ICStatus(str, Enum):  # noqa: UP042 - intentional str+Enum mix; behavior must match prior pickled records
     MEASURED = "measured"
     INSUFFICIENT = "insufficient"
     MISSING = "missing"
@@ -210,7 +210,7 @@ def update_weights_safe(
     # signals don't contribute to the denom because we're preserving
     # their old weight verbatim.
     measured_positive = 0.0
-    for sid, ic in ics.items():
+    for _sid, ic in ics.items():
         if ic != INSUFFICIENT_IC_SENTINEL and ic > 0:
             measured_positive += ic
     denom = measured_positive if measured_positive > 0 else None
