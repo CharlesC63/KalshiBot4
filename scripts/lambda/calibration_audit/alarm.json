@@ -1,0 +1,16 @@
+{
+  "_comment": "FIX-EMOS-7 alarm definition. Apply with: aws cloudwatch put-metric-alarm --cli-input-json file://alarm.json",
+  "AlarmName": "kb4-emos-coef-bound-pegged-persistent",
+  "AlarmDescription": "FIX-EMOS-7: any EMOS v2 coefficient pegged at its bound on >=2 of last 3 nightly calibration audits. Stuck-at-bound pegs indicate misspecified bounds or pathological training data. Action: SNS kb4-alerts.",
+  "ActionsEnabled": true,
+  "AlarmActions": ["arn:aws:sns:us-east-1:569016464204:kb4-alerts"],
+  "MetricName": "StationCoefBoundPeggedAny",
+  "Namespace": "KB4/Calibration",
+  "Statistic": "Maximum",
+  "Period": 86400,
+  "EvaluationPeriods": 3,
+  "DatapointsToAlarm": 2,
+  "Threshold": 0.5,
+  "ComparisonOperator": "GreaterThanThreshold",
+  "TreatMissingData": "notBreaching"
+}
