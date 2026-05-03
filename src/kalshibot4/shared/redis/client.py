@@ -39,6 +39,7 @@ from kalshibot4.shared.models import (
 )
 
 from . import keys as K
+from .alpha_weights_hash import hash_to_record_and_extras, record_to_hash
 
 logger = logging.getLogger(__name__)
 
@@ -231,16 +232,57 @@ class RedisClient:
     # ---- Alpha weights (Agent 4, 5 → Agent 2) ----
 
     def get_alpha_weight(self, signal_id: str) -> AlphaWeightRecord | None:
-        payload = _loads(self.conn.get(K.alpha_weights(signal_id)))
-        if not payload or not _check_schema(payload, K.alpha_weights(signal_id)):
+        """Read ``alpha_weights:{signal_id}`` as a hash, with legacy-string fallback.
+
+        Production keys are Redis ``HASH`` per the migration in
+        ``scripts/migrate_alpha_weights_to_hash.py`` and the helper
+        module ``alpha_weights_hash``. We still tolerate the legacy
+        ``string`` (JSON) shape so a partial deploy or rollback does
+        not lose records.
+        """
+        key = K.alpha_weights(signal_id)
+        ktype = self.conn.type(key)
+        if isinstance(ktype, bytes):
+            ktype = ktype.decode()
+        if ktype == "none":
             return None
-        return AlphaWeightRecord(
-            **{k: v for k, v in payload.items() if k in AlphaWeightRecord.__dataclass_fields__}
-        )
+        if ktype == "hash":
+            raw = self.conn.hgetall(key)
+            if not raw:
+                return None
+            record, _extras = hash_to_record_and_extras(cast("dict[Any, Any]", raw))
+            if record is None:
+                return None
+            if not _check_schema({"schema_version": record.schema_version}, key):
+                return None
+            return record
+        if ktype == "string":
+            payload = _loads(self.conn.get(key))
+            if not payload or not _check_schema(payload, key):
+                return None
+            return AlphaWeightRecord(
+                **{k: v for k, v in payload.items() if k in AlphaWeightRecord.__dataclass_fields__}
+            )
+        logger.warning("Unsupported Redis type %s at %s; treating as missing", ktype, key)
+        return None
 
     def set_alpha_weight(self, record: AlphaWeightRecord) -> None:
+        """Write the record as a Redis ``HASH``.
+
+        If a legacy ``string`` value sits at the same key the writer
+        deletes it first so ``HSET`` does not raise ``WRONGTYPE``.
+        """
         key = K.alpha_weights(record.signal_id)
-        self.conn.set(key, _dumps(record), ex=settings.REDIS_TTL_ALPHA_WEIGHTS)
+        hmap = record_to_hash(record)
+        ktype = self.conn.type(key)
+        if isinstance(ktype, bytes):
+            ktype = ktype.decode()
+        pipe = self.conn.pipeline()
+        if ktype == "string":
+            pipe.delete(key)
+        pipe.hset(key, mapping=hmap)
+        pipe.expire(key, settings.REDIS_TTL_ALPHA_WEIGHTS)
+        pipe.execute()
 
     def get_all_alpha_weights(self) -> dict[str, AlphaWeightRecord]:
         pattern = f"{K.ALPHA_WEIGHTS_PREFIX}*"
