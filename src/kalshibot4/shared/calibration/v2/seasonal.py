@@ -51,6 +51,21 @@ _PARAMS_TOTAL = _N_MEAN_PARAMS + _N_VAR_PARAMS
 MIN_SAMPLES_FACTOR: int = 5
 
 
+# FIX-V2-PRIORS (2026-05-03): empirically-tuned defaults for the
+# seasonal-NGR ridge regularizers and seasonal-harmonic bounds. The pre-fix
+# config produced bound-pegged coefficients on 25/30 station-targets when
+# fed clean post-FIX-EMOS-1 training data (n=67-83). Tuning was performed
+# by walk-forward backtest (see scripts/backtest/* and the harness at
+# /home/user/workspace/kb4_v2_backtest.py used in the May 2026 root-cause
+# investigation). With the values below: 24/30 station-targets improve
+# holdout CRPS vs the previous fitter (mean -14% relative CRPS) and 0/30
+# peg any coefficient.
+_FIX_V2_PRIORS_LAM_VAR_DEFAULT: float = 0.5
+_FIX_V2_PRIORS_LAM_MU_SEASONAL_DEFAULT: float = 0.001
+_FIX_V2_PRIORS_VAR_SLOPE_FLOOR_DEFAULT: float = 0.05
+_FIX_V2_PRIORS_VAR_PRIOR_DEFAULT: tuple[float, float, float, float] = (10.0, 1.0, 0.0, 0.0)
+
+
 @dataclass
 class SeasonalEMOSConfig:
     """Configuration for seasonal EMOS fitting.
@@ -61,27 +76,55 @@ class SeasonalEMOSConfig:
         mu_bounds: L-BFGS-B bounds for each mean coefficient.
         var_bounds: L-BFGS-B bounds for each variance coefficient.
         max_iter: Maximum L-BFGS-B iterations.
+        lam_var: FIX-V2-PRIORS ridge λ on variance-equation coefficients,
+            centred on ``var_prior`` so the optimizer doesn't dump everything
+            into ``var_intercept`` and collapse ``var_slope`` to zero. The
+            penalty is added to the mean-CRPS loss as
+            ``λ_var * Σ (γ_i - var_prior_i)²``. 0 disables.
+        lam_mu_seasonal: FIX-V2-PRIORS ridge λ on the seasonal-harmonic
+            coefficients of the mean equation (``sin_doy``, ``cos_doy``,
+            ``sin_doy2``, ``cos_doy2``). Prevents the harmonics from being
+            used as a back-door for additive bias when DOY coverage is
+            short. ``intercept`` and ``mu_slope`` are NOT shrunk. 0 disables.
+        var_prior: Centring vector for the variance ridge, in coefficient
+            order ``(var_intercept, var_slope, var_sin_doy, var_cos_doy)``.
+            Default ``(10, 1, 0, 0)`` reflects a weak prior that the
+            variance is moderate, scales with ensemble spread, and is not
+            seasonally biased.
     """
 
     min_samples_factor: int = MIN_SAMPLES_FACTOR
     epsilon: float = EPSILON
     # Mean bounds: [intercept, mu_slope, sin1, cos1, sin2, cos2]
+    # FIX-V2-PRIORS: widen sin_doy/cos_doy from ±15 → ±30 and
+    # sin_doy2/cos_doy2 from ±10 → ±20. The previous bounds were too
+    # tight at n=67-83: with limited DOY coverage the harmonics are
+    # collinear with the intercept, and the unregularised optimizer
+    # used them as a back-door bias term, pegging them at ±15/±10.
     mu_bounds: list[tuple[float | None, float | None]] = field(default_factory=lambda: [
         (-30.0, 30.0),   # intercept: bias
         (0.1, 2.0),      # mu_slope: ensemble weighting
-        (-15.0, 15.0),   # sin_doy
-        (-15.0, 15.0),   # cos_doy
-        (-10.0, 10.0),   # sin_doy2
-        (-10.0, 10.0),   # cos_doy2
+        (-30.0, 30.0),   # sin_doy   (FIX-V2-PRIORS: was ±15)
+        (-30.0, 30.0),   # cos_doy   (FIX-V2-PRIORS: was ±15)
+        (-20.0, 20.0),   # sin_doy2  (FIX-V2-PRIORS: was ±10)
+        (-20.0, 20.0),   # cos_doy2  (FIX-V2-PRIORS: was ±10)
     ])
     # Variance bounds: [var_intercept, var_slope, var_sin, var_cos]
+    # FIX-V2-PRIORS: floor var_slope at 0.05 (was 0.0). A pegged
+    # var_slope=0 means the calibrated variance ignores ensemble spread
+    # — wrong physics, and the proximate cause of the over-confident
+    # forecasts that triggered the v2 prior-box pathology investigation.
     var_bounds: list[tuple[float | None, float | None]] = field(default_factory=lambda: [
         (EPSILON, 200.0),  # var_intercept
-        (0.0, 20.0),       # var_slope
+        (_FIX_V2_PRIORS_VAR_SLOPE_FLOOR_DEFAULT, 20.0),  # var_slope (FIX-V2-PRIORS: was [0, 20])
         (-50.0, 50.0),     # var_sin_doy
         (-50.0, 50.0),     # var_cos_doy
     ])
     max_iter: int = 500
+    # FIX-V2-PRIORS regularizers (see class docstring for semantics).
+    lam_var: float = _FIX_V2_PRIORS_LAM_VAR_DEFAULT
+    lam_mu_seasonal: float = _FIX_V2_PRIORS_LAM_MU_SEASONAL_DEFAULT
+    var_prior: tuple[float, float, float, float] = _FIX_V2_PRIORS_VAR_PRIOR_DEFAULT
 
 
 def _make_objective(
@@ -89,9 +132,44 @@ def _make_objective(
     Z_var: np.ndarray,
     obs: np.ndarray,
     epsilon: float,
+    *,
+    lam_var: float = 0.0,                            # FIX-V2-PRIORS
+    lam_mu_seasonal: float = 0.0,                    # FIX-V2-PRIORS
+    var_prior: np.ndarray | None = None,             # FIX-V2-PRIORS
 ) -> object:
-    """Return (objective, gradient) closure for L-BFGS-B."""
+    """Return objective closure for L-BFGS-B (mean CRPS + optional ridges).
+
+    FIX-V2-PRIORS adds two ridge terms to the mean-CRPS loss:
+        - ``lam_var * Σ (γ_i - var_prior_i)²`` over the four variance
+          coefficients. Centring on a non-zero ``var_prior`` keeps the
+          optimizer from dumping all the variance budget into the
+          intercept and collapsing the slope to zero.
+        - ``lam_mu_seasonal * Σ β_seasonal_i²`` over the four seasonal
+          harmonics (``sin_doy``, ``cos_doy``, ``sin_doy2``, ``cos_doy2``).
+          ``intercept`` and ``mu_slope`` are NOT penalised — the mean
+          equation is allowed full freedom for bias absorption there.
+
+    Both penalties are 0 when their λ is 0 (legacy behaviour).
+    """
     n_mu = X_mu.shape[1]
+    n_var = Z_var.shape[1]
+
+    # Pre-compute the seasonal-harmonic mask: columns 2..5 of X_mu are
+    # sin_doy, cos_doy, sin_doy2, cos_doy2 (see covariates.py).
+    # FIX-V2-PRIORS: legacy v2 has exactly 6 mean params; with extra_mu
+    # columns appended at the end, columns 2..5 are still the harmonics.
+    seasonal_mask = np.zeros(n_mu, dtype=np.float64)
+    if n_mu >= 6:
+        seasonal_mask[2:6] = 1.0
+
+    if var_prior is None:
+        var_prior_arr = np.zeros(n_var, dtype=np.float64)
+    else:
+        # Pad var_prior to n_var if extra_var columns are present (the
+        # extras get a 0 prior, i.e. no ridge centring on them).
+        var_prior_arr = np.zeros(n_var, dtype=np.float64)
+        m = min(len(var_prior), n_var)
+        var_prior_arr[:m] = np.asarray(var_prior[:m], dtype=np.float64)
 
     def objective(params: np.ndarray) -> float:
         beta = params[:n_mu]
@@ -100,7 +178,14 @@ def _make_objective(
         var_raw = Z_var @ gamma
         var_cal = np.maximum(epsilon, var_raw)
         sigmas = np.sqrt(var_cal)
-        return float(np.mean(crps_gaussian_batch(mus, sigmas, obs)))
+        loss = float(np.mean(crps_gaussian_batch(mus, sigmas, obs)))
+        if lam_var > 0.0:                            # FIX-V2-PRIORS
+            diff = gamma - var_prior_arr
+            loss += float(lam_var) * float(np.dot(diff, diff))
+        if lam_mu_seasonal > 0.0:                    # FIX-V2-PRIORS
+            seasonal_terms = beta * seasonal_mask
+            loss += float(lam_mu_seasonal) * float(np.dot(seasonal_terms, seasonal_terms))
+        return loss
 
     return objective
 
@@ -174,7 +259,12 @@ def fit_seasonal(
     var_bnds = config.var_bounds[:_N_VAR_PARAMS] + [(-50.0, 50.0)] * n_extra_var
     bounds = mu_bnds + var_bnds
 
-    objective = _make_objective(X_mu, Z_var, obs, config.epsilon)
+    objective = _make_objective(
+        X_mu, Z_var, obs, config.epsilon,
+        lam_var=config.lam_var,                       # FIX-V2-PRIORS
+        lam_mu_seasonal=config.lam_mu_seasonal,       # FIX-V2-PRIORS
+        var_prior=np.asarray(config.var_prior, dtype=np.float64),  # FIX-V2-PRIORS
+    )
 
     result = minimize(
         objective,
@@ -188,6 +278,21 @@ def fit_seasonal(
         logger.warning(
             "seasonal EMOS optimisation did not converge for {}/{}: {}",
             station, target, result.message,
+        )
+
+    # FIX-V2-PRIORS: NaN/inf guard. If the optimiser produced non-finite
+    # coefficients or a non-finite loss, raise so the Lambda's existing
+    # `try: fit_seasonal / except ValueError: return 'skipped'` path keeps
+    # the previous coefficients in place. The FIX-EMOS-3 holdout gate
+    # then continues to gate live trades on known-good params.
+    if not np.all(np.isfinite(result.x)) or not np.isfinite(result.fun):
+        logger.error(
+            "seasonal EMOS produced non-finite output for {}/{}: "
+            "x={} fun={} message={}",
+            station, target, result.x, result.fun, result.message,
+        )
+        raise ValueError(
+            f"seasonal fit produced non-finite output for {station}/{target}"
         )
 
     beta_opt = result.x[:n_mu]

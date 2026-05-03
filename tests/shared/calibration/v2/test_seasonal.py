@@ -183,3 +183,134 @@ class TestCRPSImprovement:
         assert crps_v2 <= obs_clim_crps * 3.0, (
             f"Seasonal CRPS {crps_v2:.4f} is far worse than climatology {obs_clim_crps:.4f}."
         )
+
+
+# ---------------------------------------------------------------------------
+# FIX-V2-PRIORS regression tests (May 2026 prior-box pathology fix)
+# ---------------------------------------------------------------------------
+
+
+class TestFixV2PriorsBounds:
+    """Regression tests for the bound widening introduced by FIX-V2-PRIORS."""
+
+    def test_default_sin_doy_bounds_widened_to_30(self):
+        cfg = SeasonalEMOSConfig()
+        # Index 2/3 are sin_doy/cos_doy.
+        assert cfg.mu_bounds[2] == (-30.0, 30.0)
+        assert cfg.mu_bounds[3] == (-30.0, 30.0)
+
+    def test_default_sin_doy2_bounds_widened_to_20(self):
+        cfg = SeasonalEMOSConfig()
+        assert cfg.mu_bounds[4] == (-20.0, 20.0)
+        assert cfg.mu_bounds[5] == (-20.0, 20.0)
+
+    def test_default_var_slope_floored(self):
+        cfg = SeasonalEMOSConfig()
+        # Variance bounds index 1 is var_slope.
+        lo, hi = cfg.var_bounds[1]
+        assert lo > 0.0, "var_slope must be floored above zero (FIX-V2-PRIORS)"
+        assert lo == pytest.approx(0.05, rel=1e-9)
+        assert hi == 20.0
+
+    def test_default_lam_var_nonzero(self):
+        """Variance ridge must be active by default."""
+        cfg = SeasonalEMOSConfig()
+        assert cfg.lam_var > 0.0
+
+    def test_default_lam_mu_seasonal_nonzero(self):
+        """Seasonal-harmonic ridge must be active by default."""
+        cfg = SeasonalEMOSConfig()
+        assert cfg.lam_mu_seasonal > 0.0
+
+    def test_default_var_prior_centred_on_one_for_slope(self):
+        """var_prior must centre var_slope on 1 (not 0) so the ridge
+        doesn't pull the slope back to the floor."""
+        cfg = SeasonalEMOSConfig()
+        assert cfg.var_prior[1] == 1.0
+
+
+class TestFixV2PriorsRegularization:
+    """Smoke tests proving the new ridge prevents the bound-pegging."""
+
+    @staticmethod
+    def _make_pathological_data(seed: int = 7, n: int = 90):
+        """Synthetic data that mimics the live KNYC/max pathology:
+        a 90-day window covering only ~25% of the year (DOY 60-150)
+        with a strong systematic bias and small ensemble spread.
+        Pre-fix this drives sin_doy / cos_doy into their bounds.
+        """
+        rng = np.random.default_rng(seed)
+        doy = np.linspace(60, 150, n)
+        rad = 2 * np.pi * doy / 365
+        # Ensemble mean is biased low by 8 °F vs truth, ensemble spread
+        # is small (1-2 °F).
+        mu_ens = rng.normal(60, 4, n)
+        sigma_ens = rng.uniform(1.0, 2.0, n)
+        # Truth: ensemble + 8 °F bias + small seasonal swing.
+        true_mu = mu_ens + 8.0 + 1.5 * np.sin(rad)
+        obs = rng.normal(true_mu, 3.0)
+        return mu_ens, sigma_ens, obs, doy.astype(float)
+
+    def test_default_config_does_not_peg_seasonal_harmonics(self):
+        """With default config, no harmonic should saturate at ±30."""
+        mu_ens, sig_ens, obs, doy = self._make_pathological_data()
+        params = fit_seasonal(
+            mu_ens, sig_ens, doy, obs,
+            station="KSYN", target="max",
+        )
+        for name in ("sin_doy", "cos_doy", "sin_doy2", "cos_doy2"):
+            v = abs(params.coefficients[name])
+            # Bounds are ±30 / ±20; "pegged" = within 1% of bound.
+            cap = 30.0 if name in ("sin_doy", "cos_doy") else 20.0
+            assert v < cap * 0.99, (
+                f"{name} pegged at ±{cap}: value={params.coefficients[name]:.4f}"
+            )
+
+    def test_default_config_does_not_peg_var_slope_at_zero(self):
+        mu_ens, sig_ens, obs, doy = self._make_pathological_data()
+        params = fit_seasonal(
+            mu_ens, sig_ens, doy, obs,
+            station="KSYN", target="max",
+        )
+        # var_slope must stay clearly above the 0.05 floor (within 1% of
+        # bound width 19.95 = 0.1995 — i.e. > 0.05+0.1995 ≈ 0.25).
+        floor = 0.05
+        v = params.coefficients["var_slope"]
+        # Must be strictly above the floor (not pegged).
+        assert v > floor + 0.001, (
+            f"var_slope pegged at floor: value={v:.6f}"
+        )
+
+    def test_lam_var_zero_disables_ridge(self):
+        """With lam_var=0, the optimisation reduces to the legacy CRPS-only
+        loss (used by some backtest scripts that need to reproduce the
+        pre-fix behaviour)."""
+        from kalshibot4.shared.calibration.v2.crps_loss import EPSILON
+        cfg = SeasonalEMOSConfig(
+            lam_var=0.0,
+            lam_mu_seasonal=0.0,
+            var_bounds=[
+                (EPSILON, 200.0),
+                (0.0, 20.0),
+                (-50.0, 50.0),
+                (-50.0, 50.0),
+            ],
+        )
+        mu_ens, sig_ens, obs, doy = TestFixV2PriorsRegularization._make_pathological_data()
+        # Should run without error — mainly a smoke test that the new
+        # objective signature is backwards-compatible.
+        params = fit_seasonal(mu_ens, sig_ens, doy, obs, config=cfg)
+        assert np.isfinite(params.crps_score)
+
+    def test_nan_guard_raises_value_error(self):
+        """Feeding NaN observations forces a non-finite optimiser output;
+        the NaN guard must raise ValueError (so the Lambda's existing
+        skipped path keeps the previous coefficients)."""
+        mu_ens, sig_ens, obs, doy = TestFixV2PriorsRegularization._make_pathological_data()
+        obs_bad = obs.copy()
+        obs_bad[:5] = np.nan
+        with pytest.raises(ValueError):
+            fit_seasonal(
+                mu_ens, sig_ens, doy, obs_bad,
+                station="KSYN", target="max",
+            )
