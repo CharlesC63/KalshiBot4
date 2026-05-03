@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from dataclasses import asdict
 from pathlib import Path
 
@@ -14,7 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "backfill" / "backfill_emos_training_samples.py"
 
 # Import the script as a module
-import importlib.util
+import importlib.util  # noqa: E402
 
 spec = importlib.util.spec_from_file_location(
     "backfill_emos_training_samples", str(SCRIPT_PATH)
@@ -32,8 +31,8 @@ DATES = ["2026-04-01", "2026-04-02", "2026-04-03", "2026-04-04", "2026-04-05"]
 
 @pytest.fixture
 def tiny_archive(tmp_path: Path) -> tuple[Path, Path]:
-    """Synthesize a tiny ensembles+obs archive: 3 stations × 5 dates × 164
-    members → already aggregated to (mean,std) at write time."""
+    """Synthesize a tiny ensembles+obs archive: 3 stations x 5 dates x 164
+    members -> already aggregated to (mean,std) at write time."""
     rng_state = 0
     rows_e = []
     for st in STATIONS:
@@ -122,7 +121,7 @@ def test_schema_matches_live_format(tiny_archive):
     ens, obs = tiny_archive
     ens_df = mod.load_ensembles([ens])
     obs_df = mod.load_obs([obs])
-    payloads, audit = mod.build_payloads(
+    payloads, _audit = mod.build_payloads(
         ens_df,
         obs_df,
         stations=STATIONS,
@@ -242,8 +241,8 @@ def test_idempotent_skip_existing(tiny_archive, monkeypatch):
                     body = json.dumps(p, sort_keys=True).encode()
 
                     class Body:
-                        def read(self_inner):
-                            return body
+                        def read(self_inner, _body=body):
+                            return _body
 
                     return {"Body": Body()}
             from botocore.exceptions import ClientError

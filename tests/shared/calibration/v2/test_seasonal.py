@@ -414,7 +414,8 @@ class TestFixV2PriorsAdaptiveRidge:
         coef set sits between the no-ridge and full-ridge solutions.
         """
         from kalshibot4.shared.calibration.v2.seasonal import (
-            _count_old_pegs, _peg_tier_factor,
+            _count_old_pegs,
+            _peg_tier_factor,
         )
         one_pegged = {
             "intercept": 5.0, "mu_slope": 1.0,
