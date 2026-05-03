@@ -217,6 +217,104 @@ def test_get_all_alpha_weights_mixes_hash_and_legacy(client: RedisClient) -> Non
     assert out["legacy_rec"] == legacy_rec
 
 
+def test_set_returns_true_on_success(client: RedisClient) -> None:
+    assert client.set_alpha_weight(_record()) is True
+
+
+def test_set_with_extras_persists_status_and_probation(client: RedisClient) -> None:
+    rec = _record(signal_id="probation_sig", source="factory")
+    assert client.set_alpha_weight(
+        rec,
+        extras={"status": "probation", "probation": True, "intended_weight": 0.3},
+        allow_overwrite_probation=True,
+    ) is True
+    rec2, extras = client.get_alpha_weight_with_extras("probation_sig")
+    assert rec2 == rec
+    assert extras["status"] == "probation"
+    assert extras["probation"] is True
+    assert extras["intended_weight"] == pytest.approx(0.3)
+
+
+def test_probation_guard_refuses_unauthorised_overwrite(client: RedisClient) -> None:
+    """A non-pipeline source must not silently zero a probation record."""
+    rec = _record(signal_id="phase3_sig", source="factory")
+    client.set_alpha_weight(
+        rec,
+        extras={"status": "probation"},
+        allow_overwrite_probation=True,
+    )
+    overwrite = AlphaWeightRecord(
+        signal_id="phase3_sig",
+        weight=0.0,
+        is_active=False,
+        source="manual",  # whitelisted
+    )
+    # Even a whitelisted source should be allowed; verify the guard
+    # allows whitelisted sources through.
+    assert client.set_alpha_weight(overwrite) is True
+    # But a non-whitelisted source is refused.
+    client.set_alpha_weight(rec, extras={"status": "probation"}, allow_overwrite_probation=True)
+    rogue = AlphaWeightRecord(
+        signal_id="phase3_sig",
+        weight=0.0,
+        is_active=False,
+        source="restart_rewrite",  # NOT whitelisted
+    )
+    assert client.set_alpha_weight(rogue) is False
+    # Original probation record survives.
+    survivor, extras = client.get_alpha_weight_with_extras("phase3_sig")
+    assert survivor is not None
+    assert survivor.weight == pytest.approx(rec.weight)
+    assert extras["status"] == "probation"
+
+
+def test_probation_guard_bypassed_with_explicit_flag(client: RedisClient) -> None:
+    rec = _record(signal_id="manual_sig", source="manual")
+    client.set_alpha_weight(rec, extras={"status": "probation"})
+    overwrite = AlphaWeightRecord(
+        signal_id="manual_sig",
+        weight=0.99,
+        is_active=False,
+        source="restart_rewrite",
+    )
+    assert client.set_alpha_weight(overwrite, allow_overwrite_probation=True) is True
+    assert client.get_alpha_weight("manual_sig").weight == pytest.approx(0.99)
+
+
+def test_active_record_protected_from_unauthorised_overwrite(client: RedisClient) -> None:
+    """An is_active=True record without probation status is still protected."""
+    rec = _record(signal_id="live_sig", source="miner", is_active=True)
+    client.set_alpha_weight(rec)  # source=miner is whitelisted
+    rogue = AlphaWeightRecord(
+        signal_id="live_sig",
+        weight=0.0,
+        is_active=False,
+        source="restart_rewrite",
+    )
+    assert client.set_alpha_weight(rogue) is False
+    assert client.get_alpha_weight("live_sig") == rec
+
+
+def test_get_alpha_weight_with_extras_returns_legacy_extras(client: RedisClient) -> None:
+    """Legacy JSON-string keys with extras should still surface them."""
+    legacy_payload = {
+        "signal_id": "legacy_with_extras",
+        "weight": 0.5,
+        "is_active": True,
+        "ic": 0.1,
+        "last_updated_utc": "2026-05-03T12:00:00Z",
+        "source": "miner",
+        "schema_version": SCHEMA_VERSION,
+        "status": "probation",
+    }
+    client.conn.set(
+        K.alpha_weights("legacy_with_extras"), json.dumps(legacy_payload)
+    )
+    rec, extras = client.get_alpha_weight_with_extras("legacy_with_extras")
+    assert rec is not None
+    assert extras.get("status") == "probation"
+
+
 def test_json_payload_to_hash_preserves_extras() -> None:
     payload = {
         "signal_id": "x",

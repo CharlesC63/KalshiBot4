@@ -44,6 +44,26 @@ from .alpha_weights_hash import hash_to_record_and_extras, record_to_hash
 logger = logging.getLogger(__name__)
 
 
+# Sources that the probation-protection guard in :meth:`set_alpha_weight`
+# treats as authorised to overwrite a record that is currently on probation
+# or active. The factory pipeline and the miner/decay-monitor set ``source``
+# to one of these when they write; startup-rewrite code paths
+# (``apply_extended_alpha_weights`` etc.) leave ``source`` as whatever is in
+# the plan, which is typically the factory tag and is also whitelisted.
+_PROTECTED_WRITE_SOURCES: frozenset[str] = frozenset(
+    {
+        "miner",
+        "decay_monitor",
+        "factory",
+        "auto_activate",
+        "promote_probation",
+        "health_check",
+        "holdout_validator",
+        "manual",
+    }
+)
+
+
 def _dumps(obj: Any) -> str:
     return json.dumps(to_jsonable(obj), separators=(",", ":"))
 
@@ -231,58 +251,115 @@ class RedisClient:
 
     # ---- Alpha weights (Agent 4, 5 → Agent 2) ----
 
-    def get_alpha_weight(self, signal_id: str) -> AlphaWeightRecord | None:
-        """Read ``alpha_weights:{signal_id}`` as a hash, with legacy-string fallback.
+    # Stored as Redis **hashes** (consolidated from an earlier JSON/hash
+    # mix that caused WRONGTYPE errors). See ``alpha_weights_hash.py`` for
+    # the (de)serialisation contract.
 
-        Production keys are Redis ``HASH`` per the migration in
-        ``scripts/migrate_alpha_weights_to_hash.py`` and the helper
-        module ``alpha_weights_hash``. We still tolerate the legacy
-        ``string`` (JSON) shape so a partial deploy or rollback does
-        not lose records.
-        """
+    def _read_alpha_hash(
+        self, signal_id: str
+    ) -> tuple[AlphaWeightRecord | None, dict[str, Any]]:
         key = K.alpha_weights(signal_id)
-        ktype = self.conn.type(key)
-        if isinstance(ktype, bytes):
-            ktype = ktype.decode()
-        if ktype == "none":
-            return None
-        if ktype == "hash":
-            raw = self.conn.hgetall(key)
-            if not raw:
-                return None
-            record, _extras = hash_to_record_and_extras(cast("dict[Any, Any]", raw))
-            if record is None:
-                return None
-            if not _check_schema({"schema_version": record.schema_version}, key):
-                return None
-            return record
-        if ktype == "string":
+        key_type: str | None = None
+        try:
+            raw_type = self.conn.type(key)
+            if isinstance(raw_type, bytes):
+                raw_type = raw_type.decode()
+            key_type = raw_type
+        except Exception as exc:
+            logger.debug("TYPE %s failed: %s", key, exc)
+        if key_type in ("none", None):
+            return None, {}
+        if key_type == "hash":
+            hmap = cast("dict[Any, Any]", self.conn.hgetall(key))
+            return hash_to_record_and_extras(hmap)
+        if key_type == "string":
             payload = _loads(self.conn.get(key))
             if not payload or not _check_schema(payload, key):
-                return None
-            return AlphaWeightRecord(
-                **{k: v for k, v in payload.items() if k in AlphaWeightRecord.__dataclass_fields__}
+                return None, {}
+            fields = AlphaWeightRecord.__dataclass_fields__
+            rec = AlphaWeightRecord(**{k: v for k, v in payload.items() if k in fields})
+            extras = {k: v for k, v in payload.items() if k not in fields}
+            logger.warning(
+                "alpha_weights key %s still a legacy JSON string — "
+                "run migrate_alpha_weights_to_hash.py",
+                key,
             )
-        logger.warning("Unsupported Redis type %s at %s; treating as missing", ktype, key)
-        return None
+            return rec, extras
+        logger.warning("Unexpected type %r at %s; skipping", key_type, key)
+        return None, {}
 
-    def set_alpha_weight(self, record: AlphaWeightRecord) -> None:
-        """Write the record as a Redis ``HASH``.
+    def get_alpha_weight(self, signal_id: str) -> AlphaWeightRecord | None:
+        rec, _extras = self._read_alpha_hash(signal_id)
+        return rec
 
-        If a legacy ``string`` value sits at the same key the writer
-        deletes it first so ``HSET`` does not raise ``WRONGTYPE``.
+    def get_alpha_weight_with_extras(
+        self, signal_id: str
+    ) -> tuple[AlphaWeightRecord | None, dict[str, Any]]:
+        """Return the record plus any non-dataclass fields (status, notes, …).
+
+        The trading loop uses :meth:`get_alpha_weight`; the factory /
+        probation-protection path needs to inspect ``status`` too, so it
+        uses this.
+        """
+        return self._read_alpha_hash(signal_id)
+
+    def set_alpha_weight(
+        self,
+        record: AlphaWeightRecord,
+        *,
+        extras: dict[str, Any] | None = None,
+        allow_overwrite_probation: bool = False,
+    ) -> bool:
+        """Write a hash-encoded record to ``alpha_weights:{signal_id}``.
+
+        Returns ``True`` if the write landed; ``False`` if a probation-
+        protection guard refused it. The guard fires when:
+
+          * an existing record has ``status == "probation"`` or
+            ``is_active == True``, **and**
+          * the incoming write is NOT from a known pipeline source
+            (miner / decay_monitor / factory / manual), **and**
+          * ``allow_overwrite_probation`` is ``False`` (the default).
+
+        This is what stops a bot-restart code path from silently zeroing
+        Phase 3 probation weights. The miner, decay monitor, and factory
+        scripts opt in by passing ``allow_overwrite_probation=True`` or
+        by setting ``source`` to one of the known pipeline tags.
         """
         key = K.alpha_weights(record.signal_id)
-        hmap = record_to_hash(record)
-        ktype = self.conn.type(key)
-        if isinstance(ktype, bytes):
-            ktype = ktype.decode()
+        if not allow_overwrite_probation:
+            try:
+                existing, existing_extras = self._read_alpha_hash(record.signal_id)
+            except Exception:
+                existing, existing_extras = None, {}
+            if existing is not None:
+                status = str(existing_extras.get("status", "") or "").lower()
+                is_probation = status == "probation" or bool(
+                    existing_extras.get("probation", False)
+                )
+                is_active_existing = bool(existing.is_active)
+                new_source = (record.source or "").lower()
+                source_whitelisted = any(
+                    tag in new_source for tag in _PROTECTED_WRITE_SOURCES
+                )
+                if (is_probation or is_active_existing) and not source_whitelisted:
+                    logger.warning(
+                        "Refusing to overwrite alpha_weights:%s (status=%s, "
+                        "is_active=%s) from source=%r — pass "
+                        "allow_overwrite_probation=True or use a whitelisted source.",
+                        record.signal_id,
+                        status or "-",
+                        is_active_existing,
+                        record.source,
+                    )
+                    return False
+        hmap = record_to_hash(record, extras)
         pipe = self.conn.pipeline()
-        if ktype == "string":
-            pipe.delete(key)
+        pipe.delete(key)
         pipe.hset(key, mapping=hmap)
         pipe.expire(key, settings.REDIS_TTL_ALPHA_WEIGHTS)
         pipe.execute()
+        return True
 
     def get_all_alpha_weights(self) -> dict[str, AlphaWeightRecord]:
         pattern = f"{K.ALPHA_WEIGHTS_PREFIX}*"
