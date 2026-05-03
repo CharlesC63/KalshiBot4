@@ -1,0 +1,7 @@
+{
+  "_comment": "FIX-EMOS-7: append this Statement to the existing kb4-calibration-audit-policy inline policy on role kb4-calibration-audit-role. The policy keeps every other statement (Logs, PutCwMetric, ReadKalshiSecrets, WriteAuditToS3, ListTrainingSamplesFix4, PublishAlerts) intact.",
+  "Sid": "ReadEmosParamsV2",
+  "Effect": "Allow",
+  "Action": ["s3:GetObject"],
+  "Resource": "arn:aws:s3:::kalshibot4-staging/emos_params_v2/*"
+}
