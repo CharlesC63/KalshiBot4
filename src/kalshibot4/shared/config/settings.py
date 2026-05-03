@@ -112,5 +112,22 @@ class Settings(BaseSettings):
     # --- Safety ---
     DRY_RUN: bool = True
 
+    # --- FIX-EMOS-7 tail calibration (post-hoc σ-transform wrapper) ---
+    # Wraps `compute_settlement_probability` with two evaluation-time only
+    # transforms: per-(station,target) variance inflation (k_st clipped to
+    # [1.0, TAIL_CAL_INFLATION_CAP]) and Student-t df=TAIL_CAL_DF for the
+    # raw-CDF and bias-pdf surfaces. ASOS Monte-Carlo rounding stays
+    # Gaussian (it models reporting rounding, not residual fat tails).
+    TAIL_CAL_ENABLED: bool = True
+    TAIL_CAL_DF: int = 5
+    TAIL_CAL_INFLATION_CAP: float = 2.0
+    # Shadow mode: log both wrapped + unwrapped probs, keep UNWRAPPED for
+    # actual trading. Used for the 1-day live shadow run before flipping
+    # production over to the wrapped path.
+    TAIL_CAL_SHADOW: bool = False
+    # Where the residual-stats cache lives. JSON file with structure
+    # {"<STATION>/<target>": {"k_st": float, "n": int, "computed_utc": iso}}.
+    TAIL_CAL_RESIDUAL_STATS_PATH: str = "/tmp/tail_cal_residual_stats.json"
+
 
 settings = Settings()
