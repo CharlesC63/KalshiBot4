@@ -65,6 +65,83 @@ _FIX_V2_PRIORS_LAM_MU_SEASONAL_DEFAULT: float = 0.001
 _FIX_V2_PRIORS_VAR_SLOPE_FLOOR_DEFAULT: float = 0.05
 _FIX_V2_PRIORS_VAR_PRIOR_DEFAULT: tuple[float, float, float, float] = (10.0, 1.0, 0.0, 0.0)
 
+# FIX-V2-PRIORS adaptive-ridge revision (2026-05-03):
+# After the initial backtest of the global ridge/widened-bounds change
+# (24/30 better), two station-targets that were already well-fit under
+# the OLD bounds regressed materially (KATL/min -17.8%, KBOS/max -13.5%).
+# Diagnosis: when the OLD fit didn't peg, the OLD coefficients were a
+# reasonable solution and shrinking gamma toward the generic var_prior
+# was over-correction. Fix: scale lam_var by the number of OLD-fit
+# coefficients pegged at the OLD bounds (within 1% of either bound).
+#
+# Tier:
+#   old_pegs >= 2  → 1.0 * lam_var (full shrinkage; OLD fit was pathological)
+#   old_pegs == 1  → 0.5 * lam_var (mild shrinkage; OLD fit was borderline)
+#   old_pegs == 0
+#     OR no old_coefs → 0.0 * lam_var (no shrinkage; OLD fit looked clean,
+#                       OR first run where there is nothing to compare against)
+#
+# The OLD bounds — what the prior fit was constrained by — are hard-
+# coded here so peg detection is deterministic regardless of how the
+# current ``SeasonalEMOSConfig`` evolves. Names are in canonical
+# coefficient order (see covariates.feature_names_mean / variance).
+_FIX_V2_PRIORS_OLD_BOUNDS: dict[str, tuple[float, float]] = {
+    "intercept":     (-30.0, 30.0),
+    "mu_slope":      (0.1, 2.0),
+    "sin_doy":       (-15.0, 15.0),
+    "cos_doy":       (-15.0, 15.0),
+    "sin_doy2":      (-10.0, 10.0),
+    "cos_doy2":      (-10.0, 10.0),
+    "var_intercept": (EPSILON, 200.0),
+    "var_slope":     (0.0, 20.0),
+    "var_sin_doy":   (-50.0, 50.0),
+    "var_cos_doy":   (-50.0, 50.0),
+}
+_FIX_V2_PRIORS_PEG_THRESHOLD: float = 0.01
+
+
+def _count_old_pegs(
+    old_coefs: dict[str, float] | None,
+    threshold: float = _FIX_V2_PRIORS_PEG_THRESHOLD,
+) -> int | None:
+    """Count coefficients in ``old_coefs`` pegged at OLD bounds.
+
+    Returns ``None`` when ``old_coefs`` is ``None`` (first-run / no prior
+    fit available) so callers can distinguish "no prior info" from
+    "prior had zero pegs". A coefficient is considered pegged when its
+    value is within ``threshold`` (default 1%) of either bound, scaled
+    by the bound width.
+    """
+    if old_coefs is None:
+        return None
+    n = 0
+    for name, (lo, hi) in _FIX_V2_PRIORS_OLD_BOUNDS.items():
+        if name not in old_coefs:
+            continue
+        v = old_coefs[name]
+        width = hi - lo
+        if width <= 0:
+            continue
+        lo_d = (v - lo) / width
+        hi_d = (hi - v) / width
+        if lo_d < threshold or hi_d < threshold:
+            n += 1
+    return n
+
+
+def _peg_tier_factor(old_pegs: int | None) -> float:
+    """Map old-fit peg count to a multiplicative ridge factor.
+
+    See module-level docstring for tier rationale.
+    """
+    if old_pegs is None:
+        return 0.0
+    if old_pegs >= 2:
+        return 1.0
+    if old_pegs == 1:
+        return 0.5
+    return 0.0
+
 
 @dataclass
 class SeasonalEMOSConfig:
@@ -201,6 +278,7 @@ def fit_seasonal(
     config: SeasonalEMOSConfig | None = None,
     extra_mu_features: np.ndarray | None = None,
     extra_var_features: np.ndarray | None = None,
+    old_coefs: dict[str, float] | None = None,    # FIX-V2-PRIORS adaptive ridge
 ) -> EMOSParamsV2:
     """Fit seasonal NGR by minimising mean CRPS.
 
@@ -215,6 +293,16 @@ def fit_seasonal(
         config: Optional :class:`SeasonalEMOSConfig`.
         extra_mu_features: Optional additional mean covariates (N, K).
         extra_var_features: Optional additional variance covariates (N, J).
+        old_coefs: FIX-V2-PRIORS adaptive ridge — the previously-saved
+            v2 coefficients (if any) for this (station, target). When
+            provided, the variance-ridge strength ``lam_var`` is scaled
+            down based on how many OLD coefficients were pegged at the
+            OLD bounds: full strength only when the prior fit pathological
+            (≥2 pegs), zero strength when the prior fit looked clean
+            (0 pegs) or no prior fit exists. See module-level
+            ``_FIX_V2_PRIORS_OLD_BOUNDS`` and ``_peg_tier_factor`` for
+            the precise schedule. ``None`` (default) preserves first-run
+            / no-shrinkage behaviour, identical to the legacy callsite.
 
     Returns:
         Fitted :class:`EMOSParamsV2`.
@@ -259,9 +347,21 @@ def fit_seasonal(
     var_bnds = config.var_bounds[:_N_VAR_PARAMS] + [(-50.0, 50.0)] * n_extra_var
     bounds = mu_bnds + var_bnds
 
+    # FIX-V2-PRIORS adaptive ridge: scale lam_var by old-fit peg count.
+    # Treats the previous coefficients as a diagnostic of how badly
+    # the prior fit was constrained, and only shrinks the variance
+    # equation toward var_prior when the OLD fit visibly hit its bounds.
+    old_pegs = _count_old_pegs(old_coefs)
+    tier_factor = _peg_tier_factor(old_pegs)
+    lam_var_eff = float(config.lam_var) * tier_factor
+    logger.info(
+        f"FIX-V2-PRIORS adaptive ridge: station={station} target={target} "
+        f"old_pegs={old_pegs} lambda_var={lam_var_eff}"
+    )
+
     objective = _make_objective(
         X_mu, Z_var, obs, config.epsilon,
-        lam_var=config.lam_var,                       # FIX-V2-PRIORS
+        lam_var=lam_var_eff,                          # FIX-V2-PRIORS adaptive
         lam_mu_seasonal=config.lam_mu_seasonal,       # FIX-V2-PRIORS
         var_prior=np.asarray(config.var_prior, dtype=np.float64),  # FIX-V2-PRIORS
     )

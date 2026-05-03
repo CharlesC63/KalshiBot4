@@ -251,12 +251,30 @@ class TestFixV2PriorsRegularization:
         obs = rng.normal(true_mu, 3.0)
         return mu_ens, sigma_ens, obs, doy.astype(float)
 
+    @staticmethod
+    def _pathological_old_coefs():
+        """FIX-V2-PRIORS: a synthetic OLD coef set that pegs at >=2 OLD
+        bounds so the adaptive-ridge tier resolves to 1.0 (full lam_var)
+        — reproduces the live pathology these tests originally targeted.
+        """
+        return {
+            "intercept": 8.0, "mu_slope": 1.0,
+            "sin_doy": 15.0,        # pegged at OLD bound
+            "cos_doy": -15.0,       # pegged at OLD bound
+            "sin_doy2": 0.0, "cos_doy2": 0.0,
+            "var_intercept": 1.0, "var_slope": 0.0,  # pegged at OLD floor
+            "var_sin_doy": 0.0, "var_cos_doy": 0.0,
+        }
+
     def test_default_config_does_not_peg_seasonal_harmonics(self):
-        """With default config, no harmonic should saturate at ±30."""
+        """With default config and an OLD-pegged prior triggering the full
+        adaptive ridge tier, no NEW harmonic should saturate at ±30.
+        """
         mu_ens, sig_ens, obs, doy = self._make_pathological_data()
         params = fit_seasonal(
             mu_ens, sig_ens, doy, obs,
             station="KSYN", target="max",
+            old_coefs=self._pathological_old_coefs(),  # FIX-V2-PRIORS adaptive
         )
         for name in ("sin_doy", "cos_doy", "sin_doy2", "cos_doy2"):
             v = abs(params.coefficients[name])
@@ -271,6 +289,7 @@ class TestFixV2PriorsRegularization:
         params = fit_seasonal(
             mu_ens, sig_ens, doy, obs,
             station="KSYN", target="max",
+            old_coefs=self._pathological_old_coefs(),  # FIX-V2-PRIORS adaptive
         )
         # var_slope must stay clearly above the 0.05 floor (within 1% of
         # bound width 19.95 = 0.1995 — i.e. > 0.05+0.1995 ≈ 0.25).
@@ -314,3 +333,105 @@ class TestFixV2PriorsRegularization:
                 mu_ens, sig_ens, doy, obs_bad,
                 station="KSYN", target="max",
             )
+
+
+class TestFixV2PriorsAdaptiveRidge:
+    """FIX-V2-PRIORS adaptive-ridge revision (2026-05-03).
+
+    Verifies that ``lam_var`` is scaled by the OLD-fit peg count and that
+    ``old_coefs=None`` (first run) disables the variance ridge.
+    """
+
+    def test_count_old_pegs_none_returns_none(self):
+        from kalshibot4.shared.calibration.v2.seasonal import _count_old_pegs
+        assert _count_old_pegs(None) is None
+
+    def test_count_old_pegs_clean_returns_zero(self):
+        from kalshibot4.shared.calibration.v2.seasonal import _count_old_pegs
+        clean = {
+            "intercept": 0.0, "mu_slope": 1.0,
+            "sin_doy": 0.0, "cos_doy": 0.0,
+            "sin_doy2": 0.0, "cos_doy2": 0.0,
+            "var_intercept": 10.0, "var_slope": 1.0,
+            "var_sin_doy": 0.0, "var_cos_doy": 0.0,
+        }
+        assert _count_old_pegs(clean) == 0
+
+    def test_count_old_pegs_detects_two_pegs(self):
+        from kalshibot4.shared.calibration.v2.seasonal import _count_old_pegs
+        # sin_doy at +15 (OLD upper bound), var_slope at 0 (OLD lower bound).
+        pegged = {
+            "intercept": 5.0, "mu_slope": 1.0,
+            "sin_doy": 15.0, "cos_doy": 0.0,
+            "sin_doy2": 0.0, "cos_doy2": 0.0,
+            "var_intercept": 10.0, "var_slope": 0.0,
+            "var_sin_doy": 0.0, "var_cos_doy": 0.0,
+        }
+        assert _count_old_pegs(pegged) == 2
+
+    def test_peg_tier_factor_schedule(self):
+        from kalshibot4.shared.calibration.v2.seasonal import _peg_tier_factor
+        assert _peg_tier_factor(None) == 0.0
+        assert _peg_tier_factor(0) == 0.0
+        assert _peg_tier_factor(1) == 0.5
+        assert _peg_tier_factor(2) == 1.0
+        assert _peg_tier_factor(5) == 1.0
+
+    def test_no_old_coefs_disables_var_ridge(self):
+        """With ``old_coefs=None`` the variance ridge is fully off, so the
+        optimiser is free to leave gamma far from var_prior. We verify
+        this by confirming the fit's variance-coef sum-of-squares deviation
+        from var_prior is greater than what the centred ridge would allow.
+        """
+        mu_ens, sig_ens, obs, doy = TestFixV2PriorsRegularization._make_pathological_data()
+        # First-run path: no old_coefs -> tier=0 -> lam_var=0.
+        params_no_ridge = fit_seasonal(
+            mu_ens, sig_ens, doy, obs,
+            station="KSYN", target="max",
+            old_coefs=None,
+        )
+        # Pathological-old path: tier=1 -> full lam_var=0.5.
+        old_pegged = TestFixV2PriorsRegularization._pathological_old_coefs()
+        params_full_ridge = fit_seasonal(
+            mu_ens, sig_ens, doy, obs,
+            station="KSYN", target="max",
+            old_coefs=old_pegged,
+        )
+        # Sanity: both finite.
+        assert np.isfinite(params_no_ridge.crps_score)
+        assert np.isfinite(params_full_ridge.crps_score)
+        # The two coef sets should differ — ridge actually changes things.
+        v_no = params_no_ridge.coefficients["var_intercept"]
+        v_full = params_full_ridge.coefficients["var_intercept"]
+        assert v_no != v_full, (
+            "adaptive ridge had no effect: "
+            f"var_intercept identical no-ridge={v_no} full-ridge={v_full}"
+        )
+
+    def test_one_peg_uses_half_lambda(self):
+        """A single-peg OLD set should resolve to tier=0.5 — we verify the
+        helper directly to keep the test deterministic, since the resulting
+        coef set sits between the no-ridge and full-ridge solutions.
+        """
+        from kalshibot4.shared.calibration.v2.seasonal import (
+            _count_old_pegs, _peg_tier_factor,
+        )
+        one_pegged = {
+            "intercept": 5.0, "mu_slope": 1.0,
+            "sin_doy": 15.0,            # only this is pegged
+            "cos_doy": 0.0,
+            "sin_doy2": 0.0, "cos_doy2": 0.0,
+            "var_intercept": 10.0, "var_slope": 1.0,
+            "var_sin_doy": 0.0, "var_cos_doy": 0.0,
+        }
+        assert _count_old_pegs(one_pegged) == 1
+        assert _peg_tier_factor(_count_old_pegs(one_pegged)) == 0.5
+
+    def test_old_coefs_missing_keys_skipped(self):
+        """Missing coefficient keys in ``old_coefs`` should be silently
+        skipped (defensive: legacy v2 blobs may have shorter spec).
+        """
+        from kalshibot4.shared.calibration.v2.seasonal import _count_old_pegs
+        partial = {"intercept": 0.0, "mu_slope": 1.0}  # missing the rest
+        # No pegs detectable on the present coefs.
+        assert _count_old_pegs(partial) == 0

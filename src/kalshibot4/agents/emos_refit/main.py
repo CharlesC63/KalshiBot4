@@ -307,6 +307,11 @@ def _refit_one_v2(
     holdout_n = int(len(obs_hold))
 
     # ---- Fit v2 seasonal NGR on the train slice -------------------
+    # FIX-V2-PRIORS adaptive ridge: pass previously-saved coefficients
+    # (if any) so ``fit_seasonal`` can scale lam_var by old-fit peg
+    # count. Coerced from the same ``existing`` payload that the
+    # FIX-EMOS-3 holdout gate uses below — single source of truth.
+    existing_coefs = _coerce_coefficients(existing)
     fitted_date_iso = today.isoformat()
     with EMOS_FIT_DURATION_SECONDS.labels(station=station, target=target).time():
         try:
@@ -318,6 +323,7 @@ def _refit_one_v2(
                 station=station,
                 target=target,
                 fitted_date=fitted_date_iso,
+                old_coefs=existing_coefs,    # FIX-V2-PRIORS adaptive ridge
             )
         except ValueError as exc:
             # Seasonal fitter's own MIN samples check (5 * n_params = 50 for
@@ -350,7 +356,8 @@ def _refit_one_v2(
         AGENT_ERRORS_TOTAL.labels(agent=AGENT_NAME, source="holdout").inc()
         return "error"
 
-    existing_coefs = _coerce_coefficients(existing)
+    # ``existing_coefs`` already coerced above for the FIX-V2-PRIORS
+    # adaptive-ridge path; reuse it here for the FIX-EMOS-3 gate.
     first_run = existing_coefs is None
     if first_run:
         crps_holdout_old = float("inf")
