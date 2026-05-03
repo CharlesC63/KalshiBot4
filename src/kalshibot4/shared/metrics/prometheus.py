@@ -150,14 +150,16 @@ EMOS_STAGE_FALLBACK_TOTAL = Counter(
     "the pooled estimator for an under-sampled regime).",
     ["station", "target", "from", "to"],
 )
-# FIX-EMOS-2: refit-safety counters. The v1 4-param L-BFGS-B fit can
-# produce garbage when the training window is too short (n=8 across all
-# 30 station-targets on 2026-05-02 yielded coefficients pegged against
-# their bounds). These counters surface those failure modes:
+# FIX-EMOS-2 + FIX-EMOS-3: refit-safety counters. The v1 4-param L-BFGS-B
+# fit can produce garbage when the training window is too short (n=8
+# across all 30 station-targets on 2026-05-02 yielded coefficients pegged
+# against their bounds). FIX-EMOS-3 adds an out-of-sample CRPS holdout
+# gate on the v2 seasonal path. Each refit emits exactly one outcome
+# per (station, target):
 #   * RefitSkipped  — n < KB4_EMOS_MIN_TRAIN_N (default 30)
 #   * BoundPegged   — a/b/c/d landed within 1e-3 of an L-BFGS-B bound
-#   * Swapped       — fit succeeded AND was persisted (S3 + Redis)
-#   * Kept          — fit was rejected by either gate; prior coef retained
+#   * Swapped       — fit beat existing coefs (>=5% CRPS on 7d holdout) and was persisted
+#   * Kept          — fit was rejected by floor / bound-peg / holdout gate; prior coef retained
 EMOS_REFIT_SKIPPED_TOTAL = Counter(
     "kb4_emos_refit_skipped_total",
     "EMOS refits skipped because training_n < MIN_TRAIN_N floor.",
@@ -170,13 +172,17 @@ EMOS_COEF_BOUND_PEGGED_TOTAL = Counter(
 )
 EMOS_COEF_SWAPPED_TOTAL = Counter(
     "kb4_emos_coef_swapped_total",
-    "EMOS fits successfully persisted to S3 + Redis (coefficients swapped).",
+    "EMOS fits successfully persisted to S3 + Redis: v1 path = optimizer "
+    "converged + bound-peg detector passed; v2 path = new coefficients beat "
+    "existing on the 7-day holdout window by >=5% CRPS.",
     ["station", "target"],
 )
 EMOS_COEF_KEPT_TOTAL = Counter(
     "kb4_emos_coef_kept_total",
-    "EMOS prior coefficients retained because the new fit was rejected.",
-    ["station", "target", "reason"],  # reason=undertrained|bound_peg
+    "EMOS prior coefficients retained because the new fit was rejected by "
+    "a refit-safety gate (FIX-EMOS-2 floor / bound-peg, or FIX-EMOS-3 "
+    "holdout-CRPS no-improvement).",
+    ["station", "target", "reason"],  # reason=undertrained|bound_peg|crps_no_improvement
 )
 
 # ---- Agent 4: Alpha Miner ----

@@ -188,8 +188,14 @@ def test_v2_refit_writes_valid_emos_params_v2_json(
     assert raw["schema_version"] == "2"
     assert raw["station"] == "KNYC"
     assert raw["target"] == "max"
-    assert raw["training_n"] == 60
+    # FIX-EMOS-3: holdout gate splits 7 most recent rows off; training_n now
+    # reflects the train slice (60 - 7 = 53), not the full window.
+    assert raw["training_n"] == 53
     assert "coefficients" in raw
+    # FIX-EMOS-3: top-level observability keys are persisted alongside coefs.
+    assert "crps_train" in raw
+    assert "crps_holdout" in raw
+    assert raw["holdout_n"] == 7
     assert set(raw["coefficients"].keys()) >= {
         "intercept", "mu_slope", "var_intercept", "var_slope",
         "sin_doy", "cos_doy", "sin_doy2", "cos_doy2",
@@ -198,11 +204,11 @@ def test_v2_refit_writes_valid_emos_params_v2_json(
     # Typed getter roundtrips into an EMOSParamsV2 instance.
     typed = s3_client.get_emos_params_v2("KNYC", "max")
     assert typed is not None
-    assert typed.training_n == 60
+    assert typed.training_n == 53  # FIX-EMOS-3: train slice = full window - HOLDOUT_DAYS
     assert typed.station == "KNYC"
     # Provenance breadcrumb is present and tags lambda_refit.
     assert raw["_provenance"]["source"] == "lambda_refit"
-    assert raw["_provenance"]["training_n"] == 60
+    assert raw["_provenance"]["training_n"] == 53  # FIX-EMOS-3
     assert raw["_provenance"]["tier"] == "v2_stage1"
     assert raw["_provenance"]["fitted_date"] == date.today().isoformat()
 
@@ -273,8 +279,9 @@ def test_provenance_gate_allows_overwrite_if_stale(
     assert raw is not None
     # Now tagged as lambda_refit (overwritten).
     assert raw["_provenance"]["source"] == "lambda_refit"
-    # training_n reflects the 60-sample window, not the seeded 189.
-    assert raw["training_n"] == 60
+    # FIX-EMOS-3: training_n reflects the train slice (60 - 7 = 53),
+    # not the seeded 189 nor the full 60.
+    assert raw["training_n"] == 53
 
 
 # ---------------------------------------------------------------------------
@@ -301,7 +308,8 @@ def test_skip_when_sample_count_too_low(
     # min fit written
     min_raw = s3_client.get_emos_params_v2_raw("KNYC", "min")
     assert min_raw is not None
-    assert min_raw["training_n"] == 70
+    # FIX-EMOS-3: holdout gate splits 7 rows off, train slice = 70 - 7 = 63.
+    assert min_raw["training_n"] == 63
 
 
 # ---------------------------------------------------------------------------

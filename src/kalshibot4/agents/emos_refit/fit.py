@@ -19,6 +19,13 @@ from loguru import logger
 from scipy.optimize import minimize  # type: ignore[import-not-found]
 
 from kalshibot4.shared.calibration.emos import EPSILON, crps_gaussian_batch
+from kalshibot4.shared.calibration.v2.covariates import (
+    build_mean_design_matrix,
+    build_variance_design_matrix,
+    feature_names_mean,
+    feature_names_variance,
+)
+from kalshibot4.shared.calibration.v2.crps_loss import mean_crps_gaussian
 from kalshibot4.shared.models import EMOSParams
 
 MIN_TRAINING_SAMPLES = 5
@@ -38,6 +45,13 @@ _BOUND_PEG_TOL: float = 1e-3
 # FIX-EMOS-2: Param-name labels matching the order of `_BOUNDS`, used for
 # the metric tag on `kb4_emos_coef_bound_pegged_total`.
 _PARAM_NAMES: tuple[str, ...] = ("a", "b", "c", "d")
+
+# FIX-EMOS-3: out-of-sample validation gate constants.
+# Hold out the most recent N days of training samples; require new
+# coefficients to beat existing on that window by >=5% relative CRPS
+# before persisting.
+HOLDOUT_DAYS: int = 7
+HOLDOUT_MIN_IMPROVEMENT_RATIO: float = 0.95
 
 
 class BoundPegRejected(Exception):  # FIX-EMOS-2
@@ -77,6 +91,70 @@ def _detect_bound_peg(
         if abs(value - hi) < _BOUND_PEG_TOL:
             return name, float(value), float(hi)
     return None
+
+
+def score_v2_holdout_crps(
+    coefficients: dict[str, float],
+    ensemble_mean: np.ndarray,
+    ensemble_std: np.ndarray,
+    doy: np.ndarray,
+    observations: np.ndarray,
+) -> float:
+    """Score mean CRPS for an EMOSParamsV2 coefficient dict on a window.
+
+    Reuses the same seasonal NGR design-matrices and CRPS function the
+    fitter minimises, so the holdout score is directly comparable to
+    `crps_train` reported by ``fit_seasonal``.
+
+    Args:
+        coefficients: Named coefficients, e.g. ``EMOSParamsV2.coefficients``.
+        ensemble_mean: Ensemble means on the holdout window, shape (N,).
+        ensemble_std: Ensemble stds on the holdout window, shape (N,).
+        doy: Day-of-year for each holdout point, shape (N,).
+        observations: Verifying observations, shape (N,).
+
+    Returns:
+        Mean CRPS over the holdout window (lower is better). Returns
+        ``inf`` for an empty window so the caller can default to keeping
+        existing coefficients without divide-by-zero hazards.
+    """
+    n = len(observations)
+    if n == 0:
+        return float("inf")
+    ens_mean = np.asarray(ensemble_mean, dtype=np.float64)
+    ens_std = np.asarray(ensemble_std, dtype=np.float64)
+    doy_arr = np.asarray(doy, dtype=np.float64)
+    obs = np.asarray(observations, dtype=np.float64)
+    sigma_sq = ens_std ** 2
+
+    X_mu = build_mean_design_matrix(ens_mean, doy_arr, None)
+    Z_var = build_variance_design_matrix(sigma_sq, doy_arr, None)
+
+    mu_names = feature_names_mean(0)
+    var_names = feature_names_variance(0)
+    beta = np.array([coefficients.get(k, 0.0) for k in mu_names], dtype=np.float64)
+    gamma = np.array([coefficients.get(k, 0.0) for k in var_names], dtype=np.float64)
+
+    mus = X_mu @ beta
+    var_cal = np.maximum(EPSILON, Z_var @ gamma)
+    sigmas = np.sqrt(var_cal)
+    return mean_crps_gaussian(mus, sigmas, obs)
+
+
+def _coerce_coefficients(raw: dict | None) -> dict[str, float] | None:
+    """Pull a coefficient dict out of a raw v2 S3 payload, or None."""
+    if not isinstance(raw, dict):
+        return None
+    coefs = raw.get("coefficients")
+    if not isinstance(coefs, dict):
+        return None
+    out: dict[str, float] = {}
+    for key, value in coefs.items():
+        try:
+            out[str(key)] = float(value)
+        except (TypeError, ValueError):
+            return None
+    return out
 
 
 def fit(
