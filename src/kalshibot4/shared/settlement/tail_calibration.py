@@ -29,17 +29,16 @@ References
 from __future__ import annotations
 
 import json
-from loguru import logger
 import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
+from loguru import logger
 from scipy.stats import t as student_t
 
 from kalshibot4.shared.config.settings import settings
 from kalshibot4.shared.models import CalibratedForecast
-
 
 # Module-level cache of the residual-stats JSON. We only re-read if the
 # file's mtime changes — repeated calls on the same forecast tick stay
