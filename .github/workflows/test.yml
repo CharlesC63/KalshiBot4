@@ -68,3 +68,54 @@ jobs:
           AWS_SECRET_ACCESS_KEY: test
           AWS_DEFAULT_REGION: us-east-1
         run: pytest -v --cov=src/kalshibot4 --cov-report=term-missing
+
+  preflight:
+    # Phase 1 ops-backbone gate: py_compile sweep, anchor md5 check, and a
+    # docker build (no push) of Dockerfile.trading. Required check on PRs
+    # so accidental drift on R0 anchor files or a broken Dockerfile lands
+    # before review, not after merge.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install eccodes system libs
+        run: sudo apt-get update && sudo apt-get install -y libeccodes0
+
+      - name: Install package (runtime deps only)
+        run: pip install -e .
+
+      - name: make smoke (preflight)
+        run: make smoke
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Dockerfile.trading (no push)
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: infra/docker/Dockerfile.trading
+          push: false
+          tags: kb4-trading:ci-test
+
+      - name: Build Dockerfile.lambda (no push)
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: infra/docker/Dockerfile.lambda
+          push: false
+          tags: kb4-lambda:ci-test
+
+      - name: Build Dockerfile.alpha_miner (no push)
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: infra/docker/Dockerfile.alpha_miner
+          push: false
+          tags: kb4-alpha-miner:ci-test
