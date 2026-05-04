@@ -4,6 +4,36 @@ variable "aws_region" {
   default     = "us-east-1"
 }
 
+variable "enable_auto_response" {
+  description = "Toggle for the auto_response Lambda + SNS subscription. Default false; set to true in tfvars after operator has reviewed the handler matrix."
+  type        = bool
+  default     = false
+}
+
+variable "alerts_sns_topic_arn" {
+  description = "ARN of the kb4-alerts SNS topic (console-managed). Defaults to the staging value."
+  type        = string
+  default     = "arn:aws:sns:us-east-1:569016464204:kb4-alerts"
+}
+
+variable "lambda_dlq_url" {
+  description = "URL of the shared Lambda DLQ used by the auto_response handler."
+  type        = string
+  default     = "https://sqs.us-east-1.amazonaws.com/569016464204/kb4-lambda-dlq"
+}
+
+variable "trading_instance_id" {
+  description = "EC2 instance id of the trading agent. Passed to auto_response so it can reboot/SSM the right instance."
+  type        = string
+  default     = "i-0a1a161cc85220ef7"
+}
+
+variable "ingestion_instance_id" {
+  description = "EC2 instance id of the ingestion agent."
+  type        = string
+  default     = "i-07d83e38740dcd7c0"
+}
+
 variable "dr_region" {
   description = "DR region for cross-region S3 + ECR replication. Provider alias `aws.dr` uses this region."
   type        = string
