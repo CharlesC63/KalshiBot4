@@ -18,12 +18,12 @@ whereas DST and bias are ADDITIVE adjustments on top of the ASOS estimate.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import numpy as np
-from loguru import logger
 from scipy.stats import norm
 
 from kalshibot4.shared.models import CalibratedForecast
@@ -34,14 +34,8 @@ from .parsing import (
     MarketStructure,
     parse_kalshi_market_structure,
 )
-from .tail_calibration import (
-    inflate_sigma,
-    resolve_config,
-    t_pdf,
-    t_prob_above,
-    t_prob_below,
-    t_prob_in_range,
-)
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_MC_N = 10_000
 DEFAULT_RNG_SEED = 42
@@ -97,51 +91,20 @@ def compute_settlement_probability(
     is_max = structure.market_type == "high_temp"
     target = "max" if is_max else "min"
 
-    # FIX-EMOS-7: post-hoc tail-calibration wrapper. Resolves config once
-    # per call so env-var flips take effect without process restart. In
-    # SHADOW mode we still compute the wrapped surface (for logging) but
-    # the production path uses the unwrapped forecast; ENABLED=False
-    # short-circuits to a complete no-op.
-    tail_cfg = resolve_config()
-    if tail_cfg.enabled and not tail_cfg.shadow:
-        forecast_for_eval, k_applied = inflate_sigma(
-            calibrated_forecast, station, target, tail_cfg,
-        )
-        use_student_t = True
-    elif tail_cfg.enabled and tail_cfg.shadow:
-        wrapped_forecast, k_applied = inflate_sigma(
-            calibrated_forecast, station, target, tail_cfg,
-        )
-        forecast_for_eval = calibrated_forecast
-        use_student_t = False
-        logger.info(
-            "tail_cal_shadow station={} target={} ticker={} k_st={:.3f} "
-            "sigma_unwrapped={:.3f} sigma_wrapped={:.3f}",
-            station, target, ticker, k_applied,
-            calibrated_forecast.sigma_cal, wrapped_forecast.sigma_cal,
-        )
-    else:
-        forecast_for_eval = calibrated_forecast
-        k_applied = 1.0
-        use_student_t = False
-
-    p_raw = _raw_probability(
-        forecast_for_eval, structure,
-        use_student_t=use_student_t, df=tail_cfg.df,
-    )
+    p_raw = _raw_probability(calibrated_forecast, structure)
 
     if structure.comparison == ComparisonType.RANGE and structure.threshold_upper_f is not None:
         p_rounded = apply_asos_range_correction(
             threshold_f,
             structure.threshold_upper_f,
-            forecast_for_eval,
+            calibrated_forecast,
             mc_n,
             rng_seed,
         )
     elif structure.comparison == ComparisonType.BELOW:
         p_rounded = 1.0 - apply_asos_rounding_correction(
             threshold_f,
-            forecast_for_eval,
+            calibrated_forecast,
             mc_n,
             rng_seed,
             strict_inequality=True,
@@ -149,7 +112,7 @@ def compute_settlement_probability(
     else:
         p_rounded = apply_asos_rounding_correction(
             threshold_f,
-            forecast_for_eval,
+            calibrated_forecast,
             mc_n,
             rng_seed,
         )
@@ -162,22 +125,17 @@ def compute_settlement_probability(
     )
 
     bias_correction = get_nws_bias_correction(station, target, target_date.month)
-    sigma = forecast_for_eval.sigma_cal
+    sigma = calibrated_forecast.sigma_cal
     if sigma > 0:
-        if use_student_t:
-            pdf_at_threshold = t_pdf(
-                threshold_f, forecast_for_eval.mu_cal, sigma, tail_cfg.df,
-            )
-        else:
-            pdf_at_threshold = float(
-                norm.pdf(threshold_f, loc=forecast_for_eval.mu_cal, scale=sigma),
-            )
+        pdf_at_threshold = float(
+            norm.pdf(threshold_f, loc=calibrated_forecast.mu_cal, scale=sigma),
+        )
         bias_adj = -bias_correction * pdf_at_threshold
     else:
         bias_adj = 0.0
 
     p_yes = max(0.001, min(0.999, p_rounded + dst_adj + bias_adj))
-    expected_settlement = forecast_for_eval.mu_cal + bias_correction
+    expected_settlement = calibrated_forecast.mu_cal + bias_correction
 
     return SettlementProbability(
         p_yes=p_yes,
@@ -194,19 +152,7 @@ def compute_settlement_probability(
 def _raw_probability(
     forecast: CalibratedForecast,
     structure: MarketStructure,
-    *,
-    use_student_t: bool = False,
-    df: int = 5,
 ) -> float:
-    if use_student_t:
-        mu, sigma = forecast.mu_cal, forecast.sigma_cal
-        if structure.comparison == ComparisonType.ABOVE:
-            return t_prob_above(structure.threshold_f, mu, sigma, df)
-        if structure.comparison == ComparisonType.BELOW:
-            return t_prob_below(structure.threshold_f, mu, sigma, df)
-        upper = structure.threshold_upper_f or structure.threshold_f + 10
-        return t_prob_in_range(structure.threshold_f, upper, mu, sigma, df)
-
     if structure.comparison == ComparisonType.ABOVE:
         return forecast.prob_above(structure.threshold_f)
     if structure.comparison == ComparisonType.BELOW:
@@ -293,7 +239,7 @@ def get_dst_observation_window(
     """
     tz_name = STATION_TIMEZONE.get(station)
     if not tz_name:
-        logger.warning("Unknown timezone for {}; assuming America/New_York", station)
+        logger.warning("Unknown timezone for %s; assuming America/New_York", station)
         tz_name = "America/New_York"
 
     tz = ZoneInfo(tz_name)
@@ -371,7 +317,7 @@ def _dst_adjustment(
                     "DST spring-forward: one hour lost from observation window",
                 )
     except Exception as exc:
-        logger.warning("DST window computation failed for {}: {}", station, exc)
+        logger.warning("DST window computation failed for %s: %s", station, exc)
         reasons.append(f"DST computation error: {exc}")
 
     return dst_adj, is_high_uncertainty, reasons

@@ -39,17 +39,19 @@ from kalshibot4.shared.models import (
 )
 
 from . import keys as K
-from .alpha_weights_hash import hash_to_record_and_extras, record_to_hash
+from .alpha_weights_hash import (
+    hash_to_record_and_extras,
+    record_to_hash,
+)
 
 logger = logging.getLogger(__name__)
 
-
-# Sources that the probation-protection guard in :meth:`set_alpha_weight`
-# treats as authorised to overwrite a record that is currently on probation
-# or active. The factory pipeline and the miner/decay-monitor set ``source``
-# to one of these when they write; startup-rewrite code paths
-# (``apply_extended_alpha_weights`` etc.) leave ``source`` as whatever is in
-# the plan, which is typically the factory tag and is also whitelisted.
+# Identifiers used by `set_alpha_weight` to decide whether a caller may
+# overwrite a record that is currently on probation or active. The factory
+# pipeline and the miner/decay-monitor set ``source`` to one of these when
+# they write; startup-rewrite code paths (``apply_extended_alpha_weights``
+# etc.) leave ``source`` as whatever is in the plan, which is typically
+# the factory tag and is also whitelisted.
 _PROTECTED_WRITE_SOURCES: frozenset[str] = frozenset(
     {
         "miner",
@@ -250,22 +252,20 @@ class RedisClient:
         return payload
 
     # ---- Alpha weights (Agent 4, 5 → Agent 2) ----
-
+    #
     # Stored as Redis **hashes** (consolidated from an earlier JSON/hash
-    # mix that caused WRONGTYPE errors). See ``alpha_weights_hash.py`` for
+    # mix that caused WRONGTYPE errors). See `alpha_weights_hash.py` for
     # the (de)serialisation contract.
 
-    def _read_alpha_hash(
-        self, signal_id: str
-    ) -> tuple[AlphaWeightRecord | None, dict[str, Any]]:
+    def _read_alpha_hash(self, signal_id: str) -> tuple[AlphaWeightRecord | None, dict[str, Any]]:
         key = K.alpha_weights(signal_id)
-        key_type: str | None = None
+        key_type = None
         try:
             raw_type = self.conn.type(key)
             if isinstance(raw_type, bytes):
                 raw_type = raw_type.decode()
             key_type = raw_type
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.debug("TYPE %s failed: %s", key, exc)
         if key_type in ("none", None):
             return None, {}
@@ -273,15 +273,18 @@ class RedisClient:
             hmap = cast("dict[Any, Any]", self.conn.hgetall(key))
             return hash_to_record_and_extras(hmap)
         if key_type == "string":
+            # Legacy JSON string still present — parse it, but log so ops
+            # can run the migration script.
             payload = _loads(self.conn.get(key))
             if not payload or not _check_schema(payload, key):
                 return None, {}
             fields = AlphaWeightRecord.__dataclass_fields__
-            rec = AlphaWeightRecord(**{k: v for k, v in payload.items() if k in fields})
+            rec = AlphaWeightRecord(
+                **{k: v for k, v in payload.items() if k in fields}
+            )
             extras = {k: v for k, v in payload.items() if k not in fields}
             logger.warning(
-                "alpha_weights key %s still a legacy JSON string — "
-                "run migrate_alpha_weights_to_hash.py",
+                "alpha_weights key %s still a legacy JSON string — run migrate_alpha_weights_to_hash.py",
                 key,
             )
             return rec, extras
@@ -315,7 +318,7 @@ class RedisClient:
         Returns ``True`` if the write landed; ``False`` if a probation-
         protection guard refused it. The guard fires when:
 
-          * an existing record has ``status == "probation"`` or
+          * an existing record has ``status == "probation"`` *or*
             ``is_active == True``, **and**
           * the incoming write is NOT from a known pipeline source
             (miner / decay_monitor / factory / manual), **and**
@@ -327,15 +330,17 @@ class RedisClient:
         by setting ``source`` to one of the known pipeline tags.
         """
         key = K.alpha_weights(record.signal_id)
+        # Probation / active protection.
         if not allow_overwrite_probation:
             try:
                 existing, existing_extras = self._read_alpha_hash(record.signal_id)
-            except Exception:
+            except Exception:  # noqa: BLE001 — reading is best-effort
                 existing, existing_extras = None, {}
             if existing is not None:
                 status = str(existing_extras.get("status", "") or "").lower()
-                is_probation = status == "probation" or bool(
-                    existing_extras.get("probation", False)
+                is_probation = (
+                    status == "probation"
+                    or bool(existing_extras.get("probation", False))
                 )
                 is_active_existing = bool(existing.is_active)
                 new_source = (record.source or "").lower()
@@ -354,6 +359,7 @@ class RedisClient:
                     )
                     return False
         hmap = record_to_hash(record, extras)
+        # Atomic replace: DEL then HSET so stale fields never linger.
         pipe = self.conn.pipeline()
         pipe.delete(key)
         pipe.hset(key, mapping=hmap)
@@ -447,6 +453,22 @@ class RedisClient:
         total = self.incr_int(key, cents)
         self.conn.expire(key, 86_400)
         return total
+
+    def incr_ticker_deployed(self, ticker: str, cents: int) -> int:
+        """Add `cents` to the per-ticker daily counter (24h TTL).
+
+        Used by the MAX_COST_PER_TICKER defense-in-depth check. Mirrors
+        `incr_city_deployed` semantics so the SoD reconciler can wipe both
+        counters together.
+        """
+        key = K.ticker_deployed_cents(ticker)
+        total = self.incr_int(key, cents)
+        self.conn.expire(key, 86_400)
+        return total
+
+    def get_ticker_deployed(self, ticker: str) -> int:
+        """Return cents deployed against `ticker` since SoD (0 if unset)."""
+        return self.get_int(K.ticker_deployed_cents(ticker))
 
     # ---- Cooldowns (Agent 2) ----
 

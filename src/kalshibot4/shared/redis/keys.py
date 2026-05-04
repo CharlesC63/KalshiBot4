@@ -31,12 +31,18 @@ EMOS_PARAMS_V2_PREFIX = "emos_params_v2:"
 ALPHA_WEIGHTS_PREFIX = "alpha_weights:"
 CITY_BRACKETS_PREFIX = "city_date_brackets:"
 CITY_DEPLOYED_PREFIX = "city_deployed_cents:"
+# Per-ticker daily-deploy counter (Defense-in-depth, see MAX_COST_PER_TICKER).
+TICKER_DEPLOYED_PREFIX = "ticker_deployed_cents:"
 ORDER_COOLDOWN_PREFIX = "order_cooldown:"
 EXIT_COOLDOWN_PREFIX = "exit_cooldown:"
 
 TRADES_LOG_KEY = "trades_log"
 BANKROLL_KEY = "bankroll_cents"
 PEAK_BALANCE_KEY = "peak_balance_cents"
+# Peak total equity (cash + mark-to-market of open positions). Separate from
+# PEAK_BALANCE_KEY (which tracks cash only) so drawdown math reflects *losses*,
+# not cash deployed into positions. Introduced with the cash→equity drawdown fix.
+PEAK_EQUITY_KEY = "peak_equity_cents"
 DAILY_PNL_KEY = "daily_pnl_cents"
 WEEKLY_PNL_KEY = "weekly_pnl_cents"
 CONSECUTIVE_LOSSES_KEY = "consecutive_losses"
@@ -72,6 +78,12 @@ def city_date_brackets(city: str, date: str) -> str:
 
 def city_deployed_cents(city: str) -> str:
     return f"{CITY_DEPLOYED_PREFIX}{city}"
+
+
+def ticker_deployed_cents(ticker: str) -> str:
+    """Per-ticker daily-deploy counter — total cents deployed against `ticker`
+    since the last UTC SoD reset. Used by the per-ticker cost cap."""
+    return f"{TICKER_DEPLOYED_PREFIX}{ticker}"
 
 
 def order_cooldown(ticker: str) -> str:

@@ -1,13 +1,12 @@
 """Hash-schema (de)serialisation for ``alpha_weights:{signal_id}``.
 
-Before this module the trading bot wrote ``alpha_weights:*`` as JSON
-strings and a handful of ops scripts wrote them as Redis hashes,
-leading to ``WRONGTYPE`` errors whenever a consumer used the wrong
-accessor. We consolidate on **hashes** (Redis ``HASH`` type) because:
+Before this module the trading bot wrote `alpha_weights:*` as JSON strings
+and a handful of ops scripts wrote them as Redis hashes — leading to
+`WRONGTYPE` errors whenever a consumer used the wrong accessor. We
+consolidate on **hashes** (Redis ``HASH`` type) because:
 
-* Field-level updates are cheaper than a full JSON parse/serialize
-  round trip, and the trading loop reads thousands of these per
-  decision window.
+* Field-level updates are cheaper than a full JSON parse/serialize round
+  trip, and the trading loop reads thousands of these per decision window.
 * Hashes play nicely with ``HGETALL`` + ``HSET`` and make per-field
   observability (``HGET alpha_weights:foo weight``) trivial.
 * They carry arbitrary extra fields (``status``, ``notes``,
@@ -21,6 +20,7 @@ production writer and the migration script can use them.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -28,19 +28,27 @@ from kalshibot4.shared.models import AlphaWeightRecord
 
 logger = logging.getLogger(__name__)
 
+# Fields we tolerate beyond ``AlphaWeightRecord.__dataclass_fields__``.
+# Kept as a documented allowlist so a typo in an upstream writer doesn't
+# silently land in a live Redis key.
 EXTRA_ALLOWED_FIELDS = frozenset(
     {
+        # Phase 3 factory / probation metadata.
         "status",
         "notes",
         "probation",
         "probation_ends_at",
         "activated_at",
         "intended_weight",
+        # Deactivation audit trail (set by scripts/deactivate_phase3.py).
         "source_suffix",
     }
 )
 
+
+# Subset of fields stored as Python bools.
 _BOOL_FIELDS = frozenset({"is_active", "probation"})
+# Subset stored as floats.
 _FLOAT_FIELDS = frozenset({"weight", "ic", "intended_weight"})
 
 
@@ -73,9 +81,7 @@ def _coerce_float(raw: str | bytes | float | int | None) -> float | None:
     return None
 
 
-def record_to_hash(
-    record: AlphaWeightRecord, extras: dict[str, Any] | None = None
-) -> dict[str, str]:
+def record_to_hash(record: AlphaWeightRecord, extras: dict[str, Any] | None = None) -> dict[str, str]:
     """Serialize an ``AlphaWeightRecord`` (+ optional extras) into a hash map.
 
     Every value is stringified so the result is a Redis-native
@@ -94,9 +100,7 @@ def record_to_hash(
     if extras:
         for k, v in extras.items():
             if k not in EXTRA_ALLOWED_FIELDS:
-                logger.debug(
-                    "Dropping non-allowlisted extra field %r on alpha_weights hash", k
-                )
+                logger.debug("Dropping non-allowlisted extra field %r on alpha_weights hash", k)
                 continue
             if v is None:
                 out[k] = ""
@@ -120,6 +124,7 @@ def hash_to_record_and_extras(
     """
     if not hmap:
         return None, {}
+    # Normalise bytes keys/values from non-decode_responses clients.
     norm: dict[str, Any] = {}
     for k, v in hmap.items():
         if isinstance(k, bytes):
@@ -143,8 +148,10 @@ def hash_to_record_and_extras(
             kwargs[name] = _coerce_bool(raw)
         else:
             kwargs[name] = raw
+    # `weight` is a non-optional float on the dataclass \u2014 coerce to 0.0 if missing.
     if "weight" not in kwargs or kwargs.get("weight") is None:
         kwargs["weight"] = 0.0
+    # `ic` is optional; left as None if absent.
     try:
         record = AlphaWeightRecord(**kwargs)
     except TypeError as exc:
@@ -152,6 +159,7 @@ def hash_to_record_and_extras(
         return None, {}
 
     extras = {k: v for k, v in norm.items() if k not in fields}
+    # Coerce known extras back to typed shapes.
     if "probation" in extras:
         extras["probation"] = _coerce_bool(extras["probation"])
     if "intended_weight" in extras:

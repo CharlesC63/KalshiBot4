@@ -44,6 +44,12 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding as asym_padding
 from loguru import logger
 
+# FIX-R3B-4 / KB4-PNF-302 log dampening: rate-limit the cost-basis
+# invariant CRITICAL line to once per ticker per 600s. The clamp action
+# is unconditional; only the log frequency is throttled.
+_R3B4_LAST_LOG: dict[str, float] = {}
+_R3B4_LOG_THROTTLE_SEC = 600
+
 from kalshibot4.shared.config import settings
 
 # --- Data Classes ---
@@ -114,15 +120,34 @@ class Trade:
 
 @dataclass
 class OrderResponse:
-    """Response from placing an order."""
+    """Response from placing an order.
+
+    Field-name migration (May 2026, Defect D): Kalshi `/portfolio/orders`
+    now ships `*_count_fp` (string decimals like "10.00") and dollar-string
+    prices (`yes_price_dollars`, `no_price_dollars`). The integer convenience
+    fields below are parsed via `int(float(s))` and are what downstream code
+    (dedup, reconciler) consumes.
+    """
 
     order_id: str
     ticker: str
     side: str
     price_cents: int
     contracts: int
-    status: str  # "resting", "filled", "cancelled"
+    status: str  # "resting", "filled", "cancelled", "executed"
     is_dry_run: bool = False
+    # Defect D — `*_count_fp` -> int derivations.
+    remaining_count: int = 0
+    fill_count: int = 0
+    initial_count: int = 0
+    # Defect G — full place-time payload preserved as raw strings for audit.
+    client_order_id: str | None = None
+    created_time: str | None = None
+    last_update_time: str | None = None
+    maker_fees_dollars: str | None = None
+    taker_fees_dollars: str | None = None
+    maker_fill_cost_dollars: str | None = None
+    taker_fill_cost_dollars: str | None = None
 
 
 @dataclass
@@ -321,22 +346,9 @@ def get_market(ticker: str) -> KalshiMarket:
     """
     data = _request("GET", f"/markets/{ticker}")
     market = data.get("market", data)
-
-    close_time = None
-    if market.get("close_time"):
-        close_time = datetime.fromisoformat(market["close_time"].replace("Z", "+00:00"))
-
-    return KalshiMarket(
-        ticker=market["ticker"],
-        title=market.get("title", ""),
-        status=market.get("status", "unknown"),
-        close_time=close_time,
-        result=market.get("result"),
-        yes_bid=market.get("yes_bid", 0) / 100.0,
-        yes_ask=market.get("yes_ask", 100) / 100.0,
-        last_price=market.get("last_price", 50) / 100.0,
-        volume=market.get("volume", 0),
-    )
+    # Defect D fix: delegate to the `_dollars`-aware ladder so this path picks
+    # up the new field names (yes_bid_dollars / yes_ask_dollars / last_price_dollars).
+    return _parse_market_response(market)
 
 
 def _no_bids_to_yes_asks(no_bids: list[list[int]]) -> list[list[int]]:
@@ -466,6 +478,129 @@ def get_market_history(ticker: str, limit: int = 500) -> pd.DataFrame:
 # --- Order Functions ---
 
 
+def _parse_int_fp(raw: Any, default: int = 0) -> int:
+    """Parse a Kalshi `*_count_fp` string (e.g. "10.00") into int. Defect D."""
+    if raw is None or raw == "":
+        return default
+    try:
+        return int(float(raw))
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_order_response(
+    order: dict,
+    *,
+    ticker: str,
+    side: str,
+    price_cents: int,
+    contracts: int,
+) -> OrderResponse:
+    """Parse a Kalshi order dict (from place / get_orders) into `OrderResponse`.
+
+    Reads the new `*_count_fp` and dollar-string fee fields (Defect D + G).
+    Falls back gracefully when fields are absent so dry-run / mock paths
+    continue to work.
+    """
+    fill_count = _parse_int_fp(order.get("fill_count_fp"), default=0)
+    initial_count = _parse_int_fp(
+        order.get("initial_count_fp"), default=contracts
+    )
+    remaining_count = _parse_int_fp(
+        order.get("remaining_count_fp"),
+        default=max(0, initial_count - fill_count),
+    )
+    return OrderResponse(
+        order_id=order.get("order_id", ""),
+        ticker=ticker,
+        side=side,
+        price_cents=price_cents,
+        contracts=contracts,
+        status=order.get("status", "unknown"),
+        is_dry_run=False,
+        remaining_count=remaining_count,
+        fill_count=fill_count,
+        initial_count=initial_count,
+        client_order_id=order.get("client_order_id"),
+        created_time=order.get("created_time"),
+        last_update_time=order.get("last_update_time"),
+        maker_fees_dollars=order.get("maker_fees_dollars"),
+        taker_fees_dollars=order.get("taker_fees_dollars"),
+        maker_fill_cost_dollars=order.get("maker_fill_cost_dollars"),
+        taker_fill_cost_dollars=order.get("taker_fill_cost_dollars"),
+    )
+
+
+def _order_price_cents_from_record(order: dict, side: str) -> int:
+    """Extract the per-contract price in cents from a `/portfolio/orders` row.
+
+    Kalshi v2 uses dollar strings ("0.5600"); legacy paths used cent ints.
+    Returns 0 if neither is present.
+    """
+    pd_field = "yes_price_dollars" if side == "yes" else "no_price_dollars"
+    raw = order.get(pd_field)
+    if raw is not None and raw != "":
+        try:
+            return round(float(raw) * 100)
+        except (TypeError, ValueError):
+            pass
+    legacy = order.get("yes_price" if side == "yes" else "no_price")
+    try:
+        return int(legacy) if legacy is not None else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def get_orders(
+    status: str = "resting",
+    ticker: str | None = None,
+    limit: int = 200,
+    max_pages: int = 10,
+) -> list[OrderResponse]:
+    """Fetch Kalshi `/portfolio/orders` filtered by status (and optionally ticker).
+
+    Defect D: backbone of the dedup reconciler. Pages via `cursor` like
+    `get_fills`/`get_settlements` and parses each row through
+    `_parse_order_response` so callers see consistent `*_count_fp` semantics.
+
+    Args:
+        status: Kalshi order status filter ("resting", "executed", "cancelled", ...).
+        ticker: Optional ticker filter.
+        limit: Page size (Kalshi caps at 200).
+        max_pages: Safety bound on pagination (avoids infinite loops).
+    """
+    results: list[OrderResponse] = []
+    cursor: str | None = None
+    for _ in range(max_pages):
+        params: dict[str, Any] = {"limit": limit, "status": status}
+        if ticker:
+            params["ticker"] = ticker
+        if cursor:
+            params["cursor"] = cursor
+        data = _request("GET", "/portfolio/orders", params=params)
+        page = data.get("orders") or []
+        for order in page:
+            row_ticker = order.get("ticker", ticker or "")
+            row_side = (order.get("side") or "yes").lower()
+            row_price = _order_price_cents_from_record(order, row_side)
+            row_contracts = _parse_int_fp(
+                order.get("initial_count_fp"), default=0
+            )
+            results.append(
+                _parse_order_response(
+                    order,
+                    ticker=row_ticker,
+                    side=row_side,
+                    price_cents=row_price,
+                    contracts=row_contracts,
+                )
+            )
+        cursor = data.get("cursor") or ""
+        if not cursor or not page:
+            break
+    return results
+
+
 def place_order(
     ticker: str,
     side: str,
@@ -507,6 +642,9 @@ def place_order(
             contracts=contracts,
             status="dry_run",
             is_dry_run=True,
+            remaining_count=0,
+            fill_count=0,
+            initial_count=contracts,
         )
 
     body: dict[str, Any] = {
@@ -535,14 +673,12 @@ def place_order(
         f"-> {order.get('status', 'unknown')}"
     )
 
-    return OrderResponse(
-        order_id=order.get("order_id", ""),
+    return _parse_order_response(
+        order,
         ticker=ticker,
         side=side,
         price_cents=price_cents,
         contracts=contracts,
-        status=order.get("status", "unknown"),
-        is_dry_run=False,
     )
 
 
@@ -586,6 +722,22 @@ def get_positions() -> list[Position]:
         side = "yes" if position_fp_val > 0 else "no"
         total_traded = float(p.get("total_traded_dollars", "0"))
         avg_price_cents = round(total_traded / contracts * 100, 2) if contracts > 0 else 0.0
+        # FIX-R3B-4 / KB4-PNF-302: Kalshi's `total_traded_dollars` is gross
+        # trade volume, not cost basis. A YES position that took
+        # offsetting NO fills inflates the implied avg above 100c, which
+        # then corrupts every downstream PnL/equity calc. Clamp and log.
+        if not (0.0 <= avg_price_cents <= 100.0):
+            import time as _t
+            _tk = p.get("ticker", "?")
+            _now = _t.time()
+            if _now - _R3B4_LAST_LOG.get(_tk, 0.0) > _R3B4_LOG_THROTTLE_SEC:
+                logger.critical(
+                    "R3B-4 invariant violated for {} side={} contracts={} "
+                    "total_traded=${} -> avg_price_cents={} (clamped to [0,100])",
+                    _tk, side, contracts, total_traded, avg_price_cents,
+                )
+                _R3B4_LAST_LOG[_tk] = _now
+            avg_price_cents = max(0.0, min(100.0, avg_price_cents))
         positions.append(
             Position(
                 ticker=p.get("ticker", ""),
@@ -608,6 +760,72 @@ def get_balance() -> float:
     data = _request("GET", "/portfolio/balance")
     balance_cents = data.get("balance", 0)
     return balance_cents / 100.0
+
+
+def get_fills(
+    min_ts: int | None = None,
+    max_ts: int | None = None,
+    limit: int = 200,
+    max_pages: int = 10,
+) -> list[dict]:
+    """Fetch fills (our own matched trades) from Kalshi portfolio API.
+
+    Paginates via `cursor` up to `max_pages` pages. Window is optional —
+    omit `min_ts`/`max_ts` for the full history Kalshi will return.
+
+    Each returned dict is the raw Kalshi fill record with at least:
+    `trade_id`, `order_id`, `ticker`, `side` ('yes'|'no'), `action`
+    ('buy'|'sell'), `count` or `count_fp`, `yes_price`/`no_price` (cents),
+    `is_taker`, `created_time` (ISO 8601 UTC).
+    """
+    results: list[dict] = []
+    cursor: str | None = None
+    for _ in range(max_pages):
+        params: dict[str, Any] = {"limit": limit}
+        if min_ts is not None:
+            params["min_ts"] = int(min_ts)
+        if max_ts is not None:
+            params["max_ts"] = int(max_ts)
+        if cursor:
+            params["cursor"] = cursor
+        data = _request("GET", "/portfolio/fills", params=params)
+        page = data.get("fills") or []
+        results.extend(page)
+        cursor = data.get("cursor") or ""
+        if not cursor or not page:
+            break
+    return results
+
+
+def get_settlements(
+    min_ts: int | None = None,
+    max_ts: int | None = None,
+    limit: int = 200,
+    max_pages: int = 10,
+) -> list[dict]:
+    """Fetch settlements (payouts at market resolution) from Kalshi.
+
+    Each returned dict contains at least: `ticker`, `market_result`,
+    `revenue` (cents — net cash credited on settlement), `settled_time`
+    (ISO 8601 UTC). A 'void' settlement returns the original cost basis.
+    """
+    results: list[dict] = []
+    cursor: str | None = None
+    for _ in range(max_pages):
+        params: dict[str, Any] = {"limit": limit}
+        if min_ts is not None:
+            params["min_ts"] = int(min_ts)
+        if max_ts is not None:
+            params["max_ts"] = int(max_ts)
+        if cursor:
+            params["cursor"] = cursor
+        data = _request("GET", "/portfolio/settlements", params=params)
+        page = data.get("settlements") or []
+        results.extend(page)
+        cursor = data.get("cursor") or ""
+        if not cursor or not page:
+            break
+    return results
 
 
 # --- Market Discovery ---

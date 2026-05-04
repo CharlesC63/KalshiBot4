@@ -44,6 +44,7 @@ def predict_v2(
     params: EMOSParamsV2,
     feature_data: dict | None = None,
     metar_state: dict | None = None,
+    params_by_regime: dict | None = None,
 ) -> CalibratedForecast:
     """Unified predict dispatcher for all 5 v2 stages.
 
@@ -51,17 +52,55 @@ def predict_v2(
         ensemble_mean: Grand-ensemble mean in °F.
         ensemble_std: Grand-ensemble std in °F.
         doy: Day-of-year (1–365).
-        params: Fitted :class:`EMOSParamsV2`.
+        params: Fitted :class:`EMOSParamsV2` (the pooled / Stage-2 fallback).
         feature_data: Dict of Open-Meteo arrays (size-1 for single prediction).
-        metar_state: Dict of atmospheric state (used by Stage 3 only if
-            params_by_regime is available; ignored here since we receive already-
-            dispatched params).
+            Required for Stage 2 (microclimate) and Stage 3 (regime) dispatch.
+        metar_state: Dict of atmospheric state (pressure-level and surface
+            fields). Required for Stage 3 regime classification.
+        params_by_regime: Optional dict[regime_name -> EMOSParamsV2] for
+            Stage 3 per-regime dispatch. When provided together with a
+            non-None ``metar_state``, the dispatcher routes through
+            :func:`predict_per_regime`. Falls back to the pooled ``params``
+            argument otherwise.
 
     Returns:
         :class:`CalibratedForecast` with Gaussian moments (μ, σ) and
         all existing helper methods unchanged.
     """
     family = params.distribution_family
+
+    # ------------------------------------------------------------------ #
+    # Stage 3 — per-regime dispatch                                       #
+    # ------------------------------------------------------------------ #
+    # Only activates when the caller supplied BOTH a regime-keyed params
+    # dict AND a metar_state for regime classification. If either is
+    # missing we fall through to the seasonal / microclimate path using
+    # the pooled ``params`` argument — null-safe by design so the wiring
+    # can land before the metar_state producer is live.
+    if params_by_regime and metar_state is not None:
+        from kalshibot4.shared.calibration.v2.regimes import predict_per_regime
+        try:
+            mu_cal, sigma_cal, _regime_used = predict_per_regime(
+                ensemble_mean=ensemble_mean,
+                ensemble_std=ensemble_std,
+                doy=doy,
+                metar_state=metar_state,
+                params_by_regime=params_by_regime,
+                station=params.station,
+                feature_data=feature_data,
+            )
+            # predict_per_regime selects the resolved params internally;
+            # for the returned CalibratedForecast we wrap with the pooled
+            # params so params_used semantics match existing consumers.
+            return _make_forecast(
+                mu_cal, sigma_cal, ensemble_mean, ensemble_std, params
+            )
+        except Exception:  # pragma: no cover - defensive fallback
+            # On any failure in regime dispatch (KeyError on '_pooled',
+            # malformed metar_state, etc.), fall through to the seasonal
+            # path below. This mirrors the stage-2-to-stage-1 fallback
+            # convention already in microclimate.py.
+            pass
 
     # ------------------------------------------------------------------ #
     # Stage 4 — GBM                                                        #

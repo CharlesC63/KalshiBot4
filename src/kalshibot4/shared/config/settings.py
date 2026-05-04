@@ -63,10 +63,32 @@ class Settings(BaseSettings):
     MIN_EDGE_PCT: float = 0.03
 
     # --- Conviction & filtering ---
+    # MIN_CONVICTION: operator-tunable floor for the generic city
+    # conviction threshold. conviction.py takes `max(hardcode=60, this)`,
+    # so env can only TIGHTEN the gate, never loosen it. `0` disables
+    # the override (hardcode wins). NY/MIA city overrides (75) are
+    # independent of this.
     MIN_CONVICTION: int = 70
+    # MAX_RISK_PER_TRADE (dollars): ceiling on the per-trade dollar
+    # amount. Kelly code takes MIN(this, 3%-of-bankroll), so it only
+    # tightens — never loosens — the 3% cap. `0` disables the override.
+    MAX_RISK_PER_TRADE: float = 0.0
+    # HOURS_BEFORE_CLOSE: reject markets whose settlement is MORE than
+    # this many hours out. `0` disables the filter entirely.
+    HOURS_BEFORE_CLOSE: int = 0
     KALSHI_TAKER_FEE: float = 0.07
     KALSHI_MAKER_FEE: float = 0.0175
     MIN_NET_EDGE: float = 0.03
+    # MAX_EDGE_ABS: hard UPPER bound on |edge|. Trades with |edge|>MAX_EDGE_ABS
+    # are skipped as `edge_abs_tail` because the skeptical re-audit
+    # (backtest_skeptical_reaudit.md) showed 80% of inflated returns came from
+    # |edge|>0.20 trades that relied on forecast-skill artifacts unlikely to
+    # reproduce live. Default 0.20.
+    MAX_EDGE_ABS: float = 0.20
+    # KELLY_SCALE_MAX: hard ceiling on the fractional Kelly multiplier used
+    # by the fee-aware sizer. Effective Kelly = min(computed_kelly, this).
+    # Default 0.10 (tighter than the code-level 0.30 hardcode).
+    KELLY_SCALE_MAX: float = 0.10
 
     # --- Loss limits ---
     DAILY_LOSS_LIMIT_PCT: float = 0.05
@@ -84,6 +106,18 @@ class Settings(BaseSettings):
     MAX_BRACKETS_PER_CITY_DATE: int = 3
     MAX_COST_PER_CONTRACT: int = 85
     MIN_CONTRACTS: int = 5
+    # MAX_COST_PER_TICKER (dollars): hard cap on total $ deployed against a
+    # single ticker per UTC day (since SoD reset on `daily_deployed_cents`).
+    # Defense-in-depth against the 2026-05-01 MIA over-deployment incident
+    # where a duplicate-orders bug deployed $43.68 across 5 fills on
+    # KXHIGHMIA-26MAY01-B86.5 in <90s. Configurable via env
+    # `MAX_COST_PER_TICKER_DOLLARS`. Default $10.
+    MAX_COST_PER_TICKER_DOLLARS: float = Field(
+        default=10.0,
+        validation_alias=AliasChoices(
+            "MAX_COST_PER_TICKER_DOLLARS", "MAX_COST_PER_TICKER"
+        ),
+    )
     DAILY_DEPLOY_CAP_PCT: float = 0.70
     MAX_PER_CITY_PCT: float = 0.35
 
@@ -99,6 +133,8 @@ class Settings(BaseSettings):
     # --- Cadences (NEW — used by per-agent loops) ---
     INGESTION_INTERVAL_SEC: int = 300  # Agent 1: every 5 min
     POSITION_SYNC_INTERVAL_SEC: int = 60  # Agent 2: every 60s
+    SUBSCRIPTION_SYNC_INTERVAL_SEC: int = 60  # Agent 2: WS<->Redis subs every 60s
+    DISCOVERY_SYNC_INTERVAL_SEC: int = 300  # Agent 2: Kalshi REST discovery every 5m
     EMOS_REFIT_INTERVAL_HOURS: int = 6  # Agent 3: every 6h
     DECAY_MONITOR_INTERVAL_SEC: int = 3600  # Agent 5: every 1h
 
@@ -111,30 +147,11 @@ class Settings(BaseSettings):
 
     # --- Safety ---
     DRY_RUN: bool = True
-
-    # --- FIX-EMOS-7 tail calibration (post-hoc sigma-transform wrapper) ---
-    # Wraps `compute_settlement_probability` with two evaluation-time only
-    # transforms: per-(station,target) variance inflation (k_st clipped to
-    # [1.0, TAIL_CAL_INFLATION_CAP]) and Student-t df=TAIL_CAL_DF for the
-    # raw-CDF and bias-pdf surfaces. ASOS Monte-Carlo rounding stays
-    # Gaussian (it models reporting rounding, not residual fat tails).
-    TAIL_CAL_ENABLED: bool = True
-    TAIL_CAL_DF: int = 5
-    TAIL_CAL_INFLATION_CAP: float = 2.0
-    # Shadow mode: log both wrapped + unwrapped probs, keep UNWRAPPED for
-    # actual trading. Used for the 1-day live shadow run before flipping
-    # production over to the wrapped path.
-    TAIL_CAL_SHADOW: bool = False
-    # Where the residual-stats cache lives. JSON file with structure
-    # {"<STATION>/<target>": {"k_st": float, "n": int, "computed_utc": iso}}.
-    TAIL_CAL_RESIDUAL_STATS_PATH: str = "/tmp/tail_cal_residual_stats.json"
-    # Phase E.5: ML isotonic tail correction. When enabled, the wrapper
-    # additionally loads a pickled `IsotonicTailModel` from S3 per
-    # (station, target) and combines its prediction with the classical
-    # scalar via `k_final = clip(max(k_classical, k_iso), 1, 3)`. Off by
-    # default — flip on per agent after the 1-day shadow run finishes.
-    TAIL_CAL_ISOTONIC: bool = False
-    TAIL_CAL_ISOTONIC_CAP: float = 3.0
+    # SHADOW_MODE: when True AND DRY_RUN is also True, the bot emits a
+    # structured SHADOW_DECISION JSON log line for every trade decision it
+    # *would* have placed (prior to the DRY_RUN gate inside place_order).
+    # Purely observational — no-op when DRY_RUN=False.
+    SHADOW_MODE: bool = False
 
 
 settings = Settings()

@@ -1,7 +1,7 @@
 .PHONY: help install install-dev test test-shared test-agents lint format typecheck clean \
         dev-up dev-down infra-plan infra-apply infra-destroy infra-validate \
         lambda-image-build lambda-image-push alpha-miner-image-build alpha-miner-image-push \
-        images-push
+        images-push smoke
 
 help:
 	@echo "KalshiBot 4.0 — dev commands"
@@ -26,6 +26,11 @@ help:
 	@echo "  lambda-image-push        Build+push Lambda container image to ECR"
 	@echo "  alpha-miner-image-push   Build+push alpha miner container image to ECR"
 	@echo "  images-push              Push both images"
+	@echo ""
+	@echo "  smoke          Preflight check: py_compile + import smoke + anchor md5"
+
+smoke:
+	bash scripts/preflight.sh
 
 install:
 	pip install -e .

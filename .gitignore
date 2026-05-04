@@ -119,3 +119,9 @@ logs/
 # Agent artifacts
 *.zip
 lambda_build/
+
+# KB4 emergency backup artifacts created on EC2 during stabilization
+# (timestamped .bak files from FIX-EMOS / R0 forward-roll work)
+*.bak
+*.bak.*
+*.phase3_bak

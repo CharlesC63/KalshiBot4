@@ -18,6 +18,47 @@ def _context_state(ctx: dict) -> dict[str, float]:
     return ctx.setdefault(_CTX_KEY, {})
 
 
+# FIX-R3B-3: persist opening price per ticker in Redis so the anchor
+# survives process restarts. Without this, every restart wipes the
+# in-memory {ticker: opening_price} dict, the next tick re-records the
+# current price as the "open", and the signal contributes 0 until the
+# market moves more than MIN_MOVE_CENTS (which often never happens in a
+# single session). Key shape: opening_odds:{ticker}; TTL = 36h covers a
+# full daily-high market lifecycle (open <24h before close).
+_REDIS_KEY_PREFIX = "opening_odds"
+_REDIS_TTL_SECONDS = 36 * 3600
+
+
+def _redis_load_opening(ticker: str, ctx: dict) -> float | None:
+    """Load opening price from Redis; cache into per-process ctx."""
+    rc = ctx.get("redis_client")
+    if rc is None:
+        return None
+    try:
+        raw = rc.conn.get(f"{_REDIS_KEY_PREFIX}:{ticker}")
+    except Exception:  # noqa: BLE001 — never block alpha on Redis
+        return None
+    if raw is None:
+        return None
+    try:
+        if isinstance(raw, bytes):
+            raw = raw.decode()
+        return float(raw)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _redis_store_opening(ticker: str, price: float, ctx: dict) -> None:
+    """Persist opening price to Redis if a redis_client is available."""
+    rc = ctx.get("redis_client")
+    if rc is None:
+        return
+    try:
+        rc.conn.setex(f"{_REDIS_KEY_PREFIX}:{ticker}", _REDIS_TTL_SECONDS, str(price))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def compute(inputs: SignalInputs) -> float:
     ticker = inputs.market_ticker
     if not ticker:
@@ -29,8 +70,16 @@ def compute(inputs: SignalInputs) -> float:
 
     opening_prices = _context_state(inputs.context)
     if ticker not in opening_prices:
-        opening_prices[ticker] = current_price
-        return 0.0
+        # FIX-R3B-3: hydrate from Redis before recording the current price.
+        # If Redis has an earlier anchor, use it; otherwise this tick becomes
+        # the anchor and we persist it.
+        cached = _redis_load_opening(ticker, inputs.context)
+        if cached is not None:
+            opening_prices[ticker] = cached
+        else:
+            opening_prices[ticker] = current_price
+            _redis_store_opening(ticker, current_price, inputs.context)
+            return 0.0
 
     opening_price = opening_prices[ticker]
     price_move = current_price - opening_price
