@@ -209,6 +209,60 @@ class S3Client:
         body = json.dumps(payload, separators=(",", ":")).encode()
         self._put_bytes(key, body, "application/json")
 
+    # ---- v2 history (Phase C aggregate rollback) ----
+    # The lambda refit overwrites `emos_params_v2/{station}/{target}.json`
+    # in place; aggregate rollback needs the *previous* blob so it can
+    # revert. We snapshot every accepted refit into a sibling history
+    # prefix keyed by fit timestamp. Listing the prefix in lexicographic
+    # order yields chronological order, which `get_previous_v2_snapshot`
+    # exploits to fetch the second-most-recent (the one right before the
+    # currently-live blob).
+
+    def archive_v2_snapshot(
+        self,
+        station: str,
+        target: str,
+        payload: dict[str, Any],
+        fitted_ts: str,
+    ) -> None:
+        """Write ``payload`` (the same JSON shape ``emos_params_v2`` holds)
+        to the history prefix under ``fitted_ts``.
+
+        ``fitted_ts`` should be a sortable ISO-like string; callers in
+        Phase C orchestrator use ``YYYYMMDDTHHMMSSZ``.
+        """
+        key = P.emos_params_v2_history(station, target, fitted_ts)
+        body = json.dumps(payload, separators=(",", ":")).encode()
+        self._put_bytes(key, body, "application/json")
+
+    def list_v2_snapshots(self, station: str, target: str) -> list[str]:
+        """Return every history snapshot key for (station, target) in
+        ascending lexicographic (== chronological) order."""
+        prefix = P.emos_params_v2_history_prefix(station, target)
+        paginator = self.conn.get_paginator("list_objects_v2")
+        keys: list[str] = []
+        for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+            for item in page.get("Contents", []) or []:
+                key = item["Key"]
+                if key.endswith(".json"):
+                    keys.append(key)
+        keys.sort()
+        return keys
+
+    def get_v2_snapshot_by_key(self, key: str) -> dict[str, Any] | None:
+        """Return the raw JSON dict for a specific history key, or None.
+
+        Bypasses ``_check_schema`` (history blobs ship ``schema_version=2``).
+        """
+        raw = self._get_bytes(key)
+        if raw is None:
+            return None
+        try:
+            payload = json.loads(raw.decode())
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return payload if isinstance(payload, dict) else None
+
     def get_emos_params_v2_raw(self, station: str, target: str) -> dict[str, Any] | None:
         """Return the raw v2 JSON payload (including `_provenance`), or None.
 
