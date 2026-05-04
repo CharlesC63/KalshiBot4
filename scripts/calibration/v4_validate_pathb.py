@@ -4,7 +4,7 @@ Differences from ``v4_validate.py`` (§3.5 default gates):
 
   Gate 1 (CRPS): point-estimate ≥15% improvement → **bootstrap 95% CI lower
                  bound on mean per-day delta > 0** (improvement is significant
-                 at α=0.05). Reports median improvement + 95% CI.
+                 at alpha=0.05). Reports median improvement + 95% CI.
 
   Gate 2 (Hit rate): ≥58% — unchanged.
 
@@ -49,11 +49,9 @@ from kalshibot4.shared.calibration.v2.distributions import (
 from kalshibot4.shared.s3.client import S3Client
 
 # Reuse plumbing from the §3.5 validator unchanged.
-from scripts.calibration.v4_validate import (  # noqa: E402
+from scripts.calibration.v4_validate import (
     DEFAULT_STATIONS,
-    DISTBLEND_PAIRS,
     GATE_HIT_RATE,
-    GBM_PAIRS,
     N_MC,
     STUDENT_T_DF,
     _apply_distblend,
@@ -354,8 +352,8 @@ def _replay_pair_pathb(
         means[n - holdout_days:], stds[n - holdout_days:],
         doy[n - holdout_days:], obs[n - holdout_days:],
     )
-    rec["n_train"] = int(len(train_arr[3]))
-    rec["n_holdout"] = int(len(hold_arr[3]))
+    rec["n_train"] = len(train_arr[3])
+    rec["n_holdout"] = len(hold_arr[3])
 
     lam_mu = winner_lam_mu.get((station, target), 1.0)
     rec["stage1_lam_mu_seasonal"] = lam_mu
@@ -452,7 +450,7 @@ def _replay_pair_pathb(
                 fill_trim, stage1_coefs, variant, train_arr,
             )
             ks_stat, ks_p = _ks_pit_uniform(pit_v4)
-            rec["pit_n"] = int(len(pit_v4))
+            rec["pit_n"] = len(pit_v4)
             rec["ks_statistic"] = ks_stat
             rec["ks_pvalue"] = ks_p
         except Exception as exc:
@@ -618,7 +616,7 @@ def _render_md(payload: dict[str, Any]) -> str:
     lines.append("## Path B gates")
     lines.append("")
     lines.append("1. **CRPS:** bootstrap 95% CI lower bound on mean per-day "
-                 "improvement-pct > 0 (significant at α=0.05)")
+                 "improvement-pct > 0 (significant at alpha=0.05)")
     lines.append("2. **Hit rate:** ≥ 58% on holdout (unchanged from §3.5)")
     lines.append("3. **Calibration:** KS test p-value > 0.05 (cannot reject "
                  "uniformity)")

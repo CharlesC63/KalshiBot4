@@ -43,7 +43,7 @@ def test_bootstrap_ci_v4_equals_prod_fails():
     rng = np.random.default_rng(7)
     crps_prod = rng.uniform(1.0, 1.5, size=14)
     crps_v4 = crps_prod.copy()
-    mean, lo, hi, med = pathb._bootstrap_improvement_ci(crps_v4, crps_prod, n_boot=1000)
+    mean, lo, _hi, _med = pathb._bootstrap_improvement_ci(crps_v4, crps_prod, n_boot=1000)
     assert abs(mean) < 1e-6
     # CI bounds bracket zero or are at zero.
     assert lo <= 0.0
@@ -54,7 +54,7 @@ def test_bootstrap_ci_v4_strictly_worse_fails():
     rng = np.random.default_rng(7)
     crps_prod = rng.uniform(1.0, 1.5, size=14)
     crps_v4 = crps_prod * 1.20  # 20% worse
-    mean, lo, hi, med = pathb._bootstrap_improvement_ci(crps_v4, crps_prod, n_boot=1000)
+    mean, lo, hi, _med = pathb._bootstrap_improvement_ci(crps_v4, crps_prod, n_boot=1000)
     assert mean < 0.0
     assert lo < 0.0
     assert hi < 0.0
@@ -68,14 +68,14 @@ def test_bootstrap_ci_handles_empty():
 def test_ks_pit_uniform_passes_for_uniform_data():
     rng = np.random.default_rng(0)
     pit = rng.uniform(0.0, 1.0, size=2000)
-    stat, p = pathb._ks_pit_uniform(pit)
+    _stat, p = pathb._ks_pit_uniform(pit)
     assert p > 0.05  # cannot reject uniformity
 
 
 def test_ks_pit_uniform_rejects_non_uniform_data():
     rng = np.random.default_rng(0)
     pit = rng.beta(0.3, 0.3, size=2000)  # U-shaped
-    stat, p = pathb._ks_pit_uniform(pit)
+    _stat, p = pathb._ks_pit_uniform(pit)
     assert p < 0.01
 
 

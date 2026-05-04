@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
-import json
 import sys
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from kalshibot4.shared.calibration.v2.distributions import (
     fit_skewnorm_residuals,
@@ -129,7 +127,7 @@ def test_fit_skewnorm_residuals_symmetric_data():
     n = 200
     mu_ens = rng.uniform(50.0, 80.0, size=n)
     obs = mu_ens + rng.normal(loc=0.0, scale=2.0, size=n)  # symmetric residuals
-    a, b, alpha, scale = fit_skewnorm_residuals(mu_ens, obs)
+    _a, b, alpha, scale = fit_skewnorm_residuals(mu_ens, obs)
     # Linear baseline should pick out roughly identity slope.
     assert 0.7 < b < 1.3, f"slope b={b}"
     # Symmetric residuals → alpha close to 0 (within fitter noise).

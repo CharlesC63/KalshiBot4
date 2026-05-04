@@ -212,7 +212,7 @@ def test_grid_produces_72_records_per_pair(
     rng = np.random.default_rng(2)
     _seed_samples(s3_client, "KNYC", "max", n=30, asof=asof, rng=rng)
 
-    # Stub fit_seasonal so we don't pay 72 × L-BFGS-B per pair.
+    # Stub fit_seasonal so we don't pay 72 x L-BFGS-B per pair.
     def _fake_fit(*, ensemble_mean, ensemble_std, doy, observations, station, target,
                   fitted_date, config=None, extra_mu_features=None,
                   extra_var_features=None, old_coefs=None):

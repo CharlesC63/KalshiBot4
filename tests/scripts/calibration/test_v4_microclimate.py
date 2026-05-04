@@ -149,7 +149,7 @@ def test_gbm_recovers_deterministic_doy_structure():
     mse_yes = float(np.mean((obs_h - (mu_h + correction)) ** 2))
     assert mse_yes < mse_no * 0.6
 
-    fi = dict(zip(v4m._FEATURE_NAMES, gbm.feature_importances_))
+    fi = dict(zip(v4m._FEATURE_NAMES, gbm.feature_importances_, strict=True))
     seasonal_total = fi["doy_sin"] + fi["doy_cos"]
     assert seasonal_total > 0.5
 
