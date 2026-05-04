@@ -1,0 +1,25 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "TrustGithubActionsKB4",
+      "Effect": "Allow",
+      "Principal": {
+        "Federated": "arn:aws:iam::569016464204:oidc-provider/token.actions.githubusercontent.com"
+      },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com"
+        },
+        "StringLike": {
+          "token.actions.githubusercontent.com:sub": [
+            "repo:CharlesC63/KalshiBot4:ref:refs/heads/main",
+            "repo:CharlesC63/KalshiBot4:environment:staging",
+            "repo:CharlesC63/KalshiBot4:environment:prod"
+          ]
+        }
+      }
+    }
+  ]
+}

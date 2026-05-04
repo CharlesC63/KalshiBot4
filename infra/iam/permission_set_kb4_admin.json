@@ -1,0 +1,12 @@
+{
+  "Version": "2012-10-17",
+  "Comment": "AWS Identity Center permission set for KB4 break-glass admin. Attach managed policy AdministratorAccess; this inline doc is intentionally minimal — break-glass should not have additional bespoke rules.",
+  "Statement": [
+    {
+      "Sid": "BreakGlassMarker",
+      "Effect": "Allow",
+      "Action": "sts:GetCallerIdentity",
+      "Resource": "*"
+    }
+  ]
+}

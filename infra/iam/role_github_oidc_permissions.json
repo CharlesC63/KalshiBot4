@@ -1,0 +1,86 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ECRPushKB4Images",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:GetAuthorizationToken"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ECRPushToKB4Repos",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchGetImage",
+        "ecr:InitiateLayerUpload",
+        "ecr:UploadLayerPart",
+        "ecr:CompleteLayerUpload",
+        "ecr:PutImage",
+        "ecr:DescribeImages",
+        "ecr:DescribeRepositories"
+      ],
+      "Resource": [
+        "arn:aws:ecr:us-east-1:569016464204:repository/kalshibot4-*",
+        "arn:aws:ecr:us-west-2:569016464204:repository/kalshibot4-*"
+      ]
+    },
+    {
+      "Sid": "DeployArtifactsBucket",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:ListBucket"
+      ],
+      "Resource": [
+        "arn:aws:s3:::kalshibot4-staging",
+        "arn:aws:s3:::kalshibot4-staging/deploys/*"
+      ]
+    },
+    {
+      "Sid": "TerraformStateRead",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:ListBucket"
+      ],
+      "Resource": [
+        "arn:aws:s3:::kalshibot4-tfstate",
+        "arn:aws:s3:::kalshibot4-tfstate/*"
+      ]
+    },
+    {
+      "Sid": "InvokeSSMRunCommandForDeploy",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:SendCommand",
+        "ssm:GetCommandInvocation",
+        "ssm:ListCommandInvocations"
+      ],
+      "Resource": [
+        "arn:aws:ec2:us-east-1:569016464204:instance/*",
+        "arn:aws:ssm:us-east-1::document/AWS-RunShellScript"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ssm:resourceTag/Project": "kalshibot4"
+        }
+      }
+    },
+    {
+      "Sid": "UpdateLambdaCodeForKB4",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:UpdateFunctionCode",
+        "lambda:GetFunction",
+        "lambda:PublishVersion",
+        "lambda:UpdateAlias"
+      ],
+      "Resource": "arn:aws:lambda:*:569016464204:function:kalshibot4-*"
+    }
+  ]
+}
