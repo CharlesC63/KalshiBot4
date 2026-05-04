@@ -23,12 +23,66 @@ from dataclasses import dataclass, field
 import numpy as np
 from loguru import logger
 from scipy.optimize import minimize
+from scipy.special import betaln
 from scipy.stats import logistic, norm
 from scipy.stats import t as student_t
 
 from kalshibot4.shared.calibration.v2._bound_check import warn_on_bound_clip
 from kalshibot4.shared.calibration.v2.crps_loss import EPSILON
 from kalshibot4.shared.models import EMOSParamsV2
+
+
+def crps_student_t_closed_form(
+    mu: np.ndarray | float,
+    sigma: np.ndarray | float,
+    nu: np.ndarray | float,
+    obs: np.ndarray | float,
+) -> np.ndarray:
+    """Closed-form CRPS for the (non-truncated) Student-t distribution.
+
+    Gneiting & Raftery (2007) eq. 21:
+        CRPS_t(μ, σ, ν, y) = σ · {
+            z·(2·F_ν(z) − 1)
+            + 2·f_ν(z)·(ν + z²)/(ν − 1)
+            − (1/B(½, ν/2)) · 2·√ν / (ν − 1)
+        }
+    where z = (y − μ)/σ, F_ν is the standard t CDF, f_ν the PDF.
+
+    ν is clipped to ≥ 2 to match :class:`TruncatedStudentT` (finite variance)
+    and keep the (ν - 1) denominator well-behaved.
+
+    Used by the v4 tuner to score Student-t candidates without the
+    Monte-Carlo noise of :meth:`TruncatedStudentT.crps`.
+    """
+    mu = np.asarray(mu, dtype=np.float64)
+    sigma = np.asarray(sigma, dtype=np.float64)
+    nu = np.maximum(np.asarray(nu, dtype=np.float64), 2.0)
+    y = np.asarray(obs, dtype=np.float64)
+
+    z = (y - mu) / np.maximum(sigma, EPSILON)
+    cdf = student_t.cdf(z, df=nu)
+    pdf = student_t.pdf(z, df=nu)
+
+    log_beta = betaln(0.5, nu / 2.0)
+    inv_beta = np.exp(-log_beta)
+
+    bracket = (
+        z * (2.0 * cdf - 1.0)
+        + 2.0 * pdf * (nu + z * z) / (nu - 1.0)
+        - inv_beta * 2.0 * np.sqrt(nu) / (nu - 1.0)
+    )
+    return sigma * bracket
+
+
+def mean_crps_student_t(
+    mus: np.ndarray,
+    sigmas: np.ndarray,
+    nus: np.ndarray,
+    observations: np.ndarray,
+) -> float:
+    """Mean closed-form Student-t CRPS over a batch (lower is better)."""
+    vals = crps_student_t_closed_form(mus, sigmas, nus, observations)
+    return float(np.mean(vals))
 
 _SKEWED_LOGISTIC_COEF_NAMES = (
     "intercept", "mu_slope", "log_var_intercept", "log_var_slope", "log_alpha",
