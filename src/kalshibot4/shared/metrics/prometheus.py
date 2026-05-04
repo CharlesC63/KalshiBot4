@@ -216,6 +216,14 @@ ALPHA_SIGNAL_IC = Gauge(
     ["signal_id"],
 )
 
+# ---- Phase E.1: Weekly Factory Regen ----
+
+FACTORY_WEEKLY_REGEN_PROMOTED = Gauge(
+    "kb4_factory_weekly_regen_promoted",
+    "Phase E.1 — 1 if last weekly regen promoted candidate weights, else 0.",
+    ["week_id"],
+)
+
 # ---- Agent 5: Decay Monitor ----
 
 ALPHA_LIVE_IC = Gauge(

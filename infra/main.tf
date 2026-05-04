@@ -266,6 +266,35 @@ module "alpha_miner" {
   }
 }
 
+# Phase E.1 — slower, more conservative weekly regen of the alpha factory.
+# Reuses the alpha_miner image + IAM roles; the only differences are the
+# command (entry point) and the cron expression (Sunday 04:00 UTC). The
+# script reads 60d of trade history, computes candidate weights, and
+# only promotes if walk-forward IC improves >=5% on a 7d holdout.
+module "weekly_factory_regen" {
+  source = "./modules/ecs_alpha_miner"
+
+  name               = "${local.name_prefix}-weekly-factory-regen"
+  subnet_ids         = module.network.private_subnet_ids
+  security_group_ids = [module.network.app_security_group_id]
+  task_role_arn      = module.iam.agent_role_arns["alpha_miner"]
+  execution_role_arn = aws_iam_role.alpha_miner_exec.arn
+  log_group_name     = "/kalshibot4/weekly_factory_regen"
+  aws_region         = var.aws_region
+  image              = "${aws_ecr_repository.alpha_miner.repository_url}:${var.alpha_miner_image_tag}"
+
+  schedule_expression = "cron(0 4 ? * SUN *)"
+  command             = ["python", "-m", "kalshibot4.agents.alpha_miner.weekly_regen"]
+
+  env = {
+    REDIS_URL              = var.redis_url
+    S3_BUCKET              = local.bucket_name
+    AWS_REGION             = var.aws_region
+    PROMETHEUS_PUSHGATEWAY = local.pushgateway_url
+    SLACK_WEBHOOK          = module.secrets.secret_arns["slack_webhook"]
+  }
+}
+
 module "decay_monitor" {
   source = "./modules/lambda_agent"
 

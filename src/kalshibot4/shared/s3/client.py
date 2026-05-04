@@ -135,6 +135,15 @@ class S3Client:
     def _put_json(self, key: str, obj: Any) -> None:
         self._put_bytes(key, _dumps(obj).encode(), "application/json")
 
+    def put_object_json(self, key: str, obj: Any) -> None:
+        """Public JSON write for ad-hoc audit blobs (Phase E.1 weekly regen archive).
+
+        Bypasses the schema-tagged `_put_json` path because audit payloads
+        may not match a registered schema. Use sparingly; prefer the typed
+        getters/setters for canonical KB4 records.
+        """
+        self._put_bytes(key, json.dumps(obj, default=str, separators=(",", ":")).encode(), "application/json")
+
     # ---- EMOS params (Agent 3 → Agent 1, 4) ----
 
     def get_emos_params(self, station: str, target: str) -> EMOSParams | None:
