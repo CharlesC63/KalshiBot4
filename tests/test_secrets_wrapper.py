@@ -9,10 +9,7 @@ Run: `pytest tests/test_secrets_wrapper.py -q`
 from __future__ import annotations
 
 import os
-import shutil
-import stat
 import subprocess
-import sys
 import textwrap
 from pathlib import Path
 
@@ -30,7 +27,7 @@ def _stub_aws_cli(tmp_path: Path, secrets: dict[str, str]) -> Path:
     # bash assoc array via case statement; secret name comes after
     # `--secret-id <prefix>/<name>` in argv.
     cases = "\n".join(
-        f'    "{name}") echo -n {repr(value)} ;;'
+        f'    "{name}") echo -n {value!r} ;;'
         for name, value in secrets.items()
     )
     aws.write_text(textwrap.dedent(f"""\
