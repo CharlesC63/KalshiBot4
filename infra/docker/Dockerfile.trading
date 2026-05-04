@@ -1,0 +1,42 @@
+# Trading agent container image.
+#
+# Runs the live Kalshi trading loop: `python -m kalshibot4.agents.trading.main`.
+#
+# Built/pushed nightly (or on-demand via build-images workflow), then pulled to
+# the trading EC2 instance for deployment. The systemd unit on EC2 (see
+# infra/systemd/kb4-trading.service) wraps `kb4-run-trading` (entrypoint
+# defined in pyproject.toml [project.scripts]) with the same env contract.
+#
+# Build from repo root:
+#   docker build -f infra/docker/Dockerfile.trading -t kb4-trading:<tag> .
+#
+# Required env at runtime (set via systemd EnvironmentFile or docker -e):
+#   KALSHI_API_KEY_ID            — UUID of the API key
+#   KALSHI_API_SECRET_RSA        — multi-line PEM (loaded from disk on EC2)
+#   REDIS_URL                    — redis://default:<password>@host:port/0
+#   AWS_REGION, AWS_DEFAULT_REGION
+#   ENVIRONMENT                  — staging | production
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+# System deps for cryptography (RSA-PSS signing) and any wheels needing build.
+# Keep this list tight — every package adds layer bytes.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+        libffi-dev \
+        ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY pyproject.toml ./
+COPY src/ ./src/
+
+RUN pip install .
+
+# Default command matches the [project.scripts] entry "kalshibot4-trading"
+# defined in pyproject.toml — both invocations exec the same module.
+CMD ["python", "-m", "kalshibot4.agents.trading.main"]
