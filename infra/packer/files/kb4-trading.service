@@ -1,0 +1,21 @@
+[Unit]
+Description=KB4 trading agent
+After=network-online.target kb4-firstboot.service
+Wants=network-online.target
+# Skipped at AMI boot if /etc/kb4/kb4.env is absent — the first-boot
+# script is responsible for materialising it from Secrets Manager.
+ConditionPathExists=/etc/kb4/kb4.env
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/kb4/kb4.env
+WorkingDirectory=/opt/kalshibot4
+ExecStart=/opt/kalshibot4/.venv/bin/kb4-run-trading
+Restart=on-failure
+RestartSec=10s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=kb4-trading
+
+[Install]
+WantedBy=multi-user.target
