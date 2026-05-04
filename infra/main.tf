@@ -17,6 +17,37 @@ module "s3" {
   bucket_name = local.bucket_name
 }
 
+# Cross-region replication for the source S3 bucket. Off by default —
+# flip `enable_replication=true` in staging.tfvars (and run apply with
+# operator approval) to provision the DR bucket + replication role.
+# See docs/runbooks/failover_runbook.md §4b for how the DR bucket is used
+# during a region outage.
+data "aws_caller_identity" "current" {}
+
+module "s3_replication" {
+  source = "./modules/s3_replication"
+  count  = var.enable_replication ? 1 : 0
+
+  providers = {
+    aws    = aws
+    aws.dr = aws.dr
+  }
+
+  source_bucket_name = module.s3.bucket_name
+  dr_region          = var.dr_region
+}
+
+# ECR registry replication. Account-level config, takes effect on the
+# next push to any matching repo. Same on/off toggle as S3.
+module "ecr_replication" {
+  source = "./modules/ecr_replication"
+  count  = var.enable_replication ? 1 : 0
+
+  account_id  = data.aws_caller_identity.current.account_id
+  dr_region   = var.dr_region
+  repo_prefix = "${local.name_prefix}-"
+}
+
 # Redis Cloud (external managed Redis, public internet) — replaces the
 # VPC-internal ElastiCache that used to live here. The REDIS_URL value is
 # stored in Secrets Manager (encrypted, versioned) and also injected directly

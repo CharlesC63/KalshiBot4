@@ -4,6 +4,18 @@ variable "aws_region" {
   default     = "us-east-1"
 }
 
+variable "dr_region" {
+  description = "DR region for cross-region S3 + ECR replication. Provider alias `aws.dr` uses this region."
+  type        = string
+  default     = "us-west-2"
+}
+
+variable "enable_replication" {
+  description = "Toggle for the s3_replication + ecr_replication modules. Default false so this PR can land without flipping replication on \u2014 set to true in tfvars to apply."
+  type        = bool
+  default     = false
+}
+
 variable "project" {
   description = "Project name prefix for resources (bucket, cluster, roles)."
   type        = string
