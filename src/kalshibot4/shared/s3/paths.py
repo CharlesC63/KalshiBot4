@@ -20,6 +20,7 @@ from __future__ import annotations
 EMOS_PARAMS_PREFIX = "emos_params/"
 EMOS_PARAMS_V2_PREFIX = "emos_params_v2/"
 EMOS_PARAMS_V2_HISTORY_PREFIX = "emos_params_v2_history/"
+COEFS_V2_WEEKLY_60D_PREFIX = "coefs/v2/weekly_60d/"
 ALPHA_STORE_PREFIX = "alpha_store/"
 REPORTS_PREFIX = "reports/"
 RISK_STATE_PREFIX = "risk_state/"
@@ -52,6 +53,16 @@ def emos_params_v2_history(station: str, target: str, fitted_ts: str) -> str:
 
 def emos_params_v2_history_prefix(station: str, target: str) -> str:
     return f"{EMOS_PARAMS_V2_HISTORY_PREFIX}{station}/{target}/"
+def coefs_v2_weekly_60d(station: str, target: str, week_id: str) -> str:
+    """Return the S3 key for a Phase-C weekly 60-day deep-refit coef set.
+
+    Layout: ``coefs/v2/weekly_60d/{station}/{target}/{week_id}.json``.
+    ``week_id`` is an ISO week tag (e.g. ``2026-W18``) — one fit per
+    (station, target, week). Lives on a separate prefix from the live
+    ``emos_params_v2/`` so weekly research fits don't perturb the
+    hourly-cadence trading pipeline. Promotion is manual.
+    """
+    return f"{COEFS_V2_WEEKLY_60D_PREFIX}{station}/{target}/{week_id}.json"
 
 
 def alpha_report(date: str) -> str:

@@ -218,6 +218,33 @@ class S3Client:
     # exploits to fetch the second-most-recent (the one right before the
     # currently-live blob).
 
+    def put_weekly_60d_coefs(
+        self,
+        station: str,
+        target: str,
+        week_id: str,
+        payload: dict[str, Any],
+    ) -> None:
+        key = P.coefs_v2_weekly_60d(station, target, week_id)
+        body = json.dumps(payload, separators=(",", ":")).encode()
+        self._put_bytes(key, body, "application/json")
+
+    def get_weekly_60d_coefs(
+        self,
+        station: str,
+        target: str,
+        week_id: str,
+    ) -> dict[str, Any] | None:
+        key = P.coefs_v2_weekly_60d(station, target, week_id)
+        raw = self._get_bytes(key)
+        if raw is None:
+            return None
+        try:
+            payload = json.loads(raw.decode())
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return payload if isinstance(payload, dict) else None
+
     def archive_v2_snapshot(
         self,
         station: str,
@@ -512,3 +539,8 @@ class S3Client:
         if not tables:
             return _ORDERBOOK_SNAPSHOT_SCHEMA.empty_table()
         return pa.concat_tables(tables, promote_options="default")
+
+    # ---- Weekly 60d deep-refit (Phase C) ----
+    # Separate prefix from the live coefs so weekly research fits don't
+    # perturb the hourly-cadence trading pipeline. Output of the Sunday
+    # 03:00 UTC orchestrator Lambda; promotion to live coefs is manual.
