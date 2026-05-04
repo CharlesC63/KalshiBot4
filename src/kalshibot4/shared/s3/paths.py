@@ -21,6 +21,7 @@ EMOS_PARAMS_PREFIX = "emos_params/"
 EMOS_PARAMS_V2_PREFIX = "emos_params_v2/"
 EMOS_PARAMS_V2_HISTORY_PREFIX = "emos_params_v2_history/"
 COEFS_V2_WEEKLY_60D_PREFIX = "coefs/v2/weekly_60d/"
+EMOS_COEF_HISTORY_DAILY_PREFIX = "emos_coef_history_daily/"
 ALPHA_STORE_PREFIX = "alpha_store/"
 REPORTS_PREFIX = "reports/"
 RISK_STATE_PREFIX = "risk_state/"
@@ -63,6 +64,21 @@ def coefs_v2_weekly_60d(station: str, target: str, week_id: str) -> str:
     hourly-cadence trading pipeline. Promotion is manual.
     """
     return f"{COEFS_V2_WEEKLY_60D_PREFIX}{station}/{target}/{week_id}.json"
+
+
+def emos_coef_history_daily(station: str, target: str, date: str) -> str:
+    """Return the S3 key for one daily snapshot of EMOS v2 coefficients.
+
+    Produced by the coef drift detector at the start of each nightly run
+    so the next 30-day rolling window has data. Layout:
+    ``emos_coef_history_daily/{station}/{target}/{YYYY-MM-DD}.json``.
+    """
+    return f"{EMOS_COEF_HISTORY_DAILY_PREFIX}{station}/{target}/{date}.json"
+
+
+def emos_coef_history_daily_prefix(station: str, target: str) -> str:
+    return f"{EMOS_COEF_HISTORY_DAILY_PREFIX}{station}/{target}/"
+
 
 
 def alpha_report(date: str) -> str:

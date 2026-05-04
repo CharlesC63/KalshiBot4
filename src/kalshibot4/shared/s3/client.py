@@ -310,6 +310,59 @@ class S3Client:
             return None
         return payload if isinstance(payload, dict) else None
 
+    # ---- EMOS coef history daily (drift detector) ----
+    # Daily snapshots of the live v2 coef blob, used by the nightly coef
+    # drift detector to assemble a 30-day rolling matrix per (station,
+    # target). Stored as raw JSON (no schema check) so a future v2->v3
+    # bump doesn't break the historical record.
+
+    def archive_daily_coef_snapshot(
+        self,
+        station: str,
+        target: str,
+        date: str,
+        payload: dict[str, Any],
+    ) -> None:
+        key = P.emos_coef_history_daily(station, target, date)
+        body = json.dumps(payload, separators=(",", ":")).encode()
+        self._put_bytes(key, body, "application/json")
+
+    def list_daily_coef_snapshots(
+        self,
+        station: str,
+        target: str,
+        since_date: str,
+        until_date: str,
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """Return [(date, payload), ...] for snapshots in the inclusive range.
+
+        Both bounds are inclusive. Dates parsed from the key. Output is
+        sorted ascending by date.
+        """
+        prefix = P.emos_coef_history_daily_prefix(station, target)
+        paginator = self.conn.get_paginator("list_objects_v2")
+        out: list[tuple[str, dict[str, Any]]] = []
+        for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+            for item in page.get("Contents", []) or []:
+                key = item["Key"]
+                tail = key[len(prefix) :]
+                if not tail.endswith(".json"):
+                    continue
+                date_str = tail[: -len(".json")]
+                if date_str < since_date or date_str > until_date:
+                    continue
+                raw = self._get_bytes(key)
+                if raw is None:
+                    continue
+                try:
+                    payload = json.loads(raw.decode())
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if isinstance(payload, dict):
+                    out.append((date_str, payload))
+        out.sort(key=lambda r: r[0])
+        return out
+
     # ---- Alpha weights (Agent 4 → Agent 2, 5 at boot) ----
 
     def get_alpha_weights(self) -> dict[str, AlphaWeightRecord]:

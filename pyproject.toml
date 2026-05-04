@@ -81,6 +81,7 @@ kalshibot4-alpha-miner   = "kalshibot4.agents.alpha_miner.main:run"
 kalshibot4-decay-monitor = "kalshibot4.agents.decay_monitor.main:run"
 kalshibot4-aggregate-rollback = "kalshibot4.agents.orchestrator.aggregate_rollback:run"
 kalshibot4-weekly-deep-refit = "kalshibot4.agents.orchestrator.weekly_deep_refit:run"
+kalshibot4-coef-drift-detector = "kalshibot4.agents.orchestrator.coef_drift_detector:run"
 
 [tool.setuptools.packages.find]
 where = ["src"]
