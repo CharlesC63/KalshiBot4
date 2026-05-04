@@ -142,9 +142,18 @@ def test_measured_negative_ic_deactivates() -> None:
 # ---------- decide: probation cap ----------
 
 
-def test_probation_caps_weight_at_half_of_ic() -> None:
+def test_probation_caps_weight_at_half_of_ic(monkeypatch) -> None:
     """Factory-activated signals are on probation for 14 days and must
-    never exceed 0.5 * |IC| even if the raw computation says otherwise."""
+    never exceed 0.5 * |IC| even if the raw computation says otherwise.
+
+    R4 (2026-05-04): probation signals must also appear in the
+    ACTIVE_ALPHA_SIGNALS allowlist to be activated. The probation cap
+    logic still applies on top of allowlist activation.
+    """
+    monkeypatch.setenv(
+        "ACTIVE_ALPHA_SIGNALS",
+        "emos_edge,opening_odds,metar_momentum,cand_new_sig",
+    )
     plan = {"cand_new_sig": _plan_rec("cand_new_sig", ic=0.15, probation=True)}
     # Only one signal -> denom = 0.15 -> raw weight = 1.0. But probation
     # cap of 0.5 * 0.15 = 0.075 must win.
@@ -282,9 +291,16 @@ def test_update_weights_safe_marks_all_decisions() -> None:
     assert by["b"].status == ICStatus.INSUFFICIENT
 
 
-def test_update_weights_safe_applies_probation_cap_in_aggregate() -> None:
+def test_update_weights_safe_applies_probation_cap_in_aggregate(monkeypatch) -> None:
     """End-to-end probation: a probation signal's weight is capped even
-    when the raw normalization would give it more."""
+    when the raw normalization would give it more.
+
+    R4 (2026-05-04): both signals must be in the allowlist for activation.
+    """
+    monkeypatch.setenv(
+        "ACTIVE_ALPHA_SIGNALS",
+        "emos_edge,opening_odds,metar_momentum,cand_p",
+    )
     current: dict = {}
     plan = {
         "cand_p": _plan_rec("cand_p", ic=0.20, probation=True),
@@ -295,3 +311,73 @@ def test_update_weights_safe_applies_probation_cap_in_aggregate() -> None:
     new, _ = update_weights_safe(current, ics, plan)
     assert new["cand_p"].weight == pytest.approx(0.10)  # capped
     assert new["emos_edge"].weight == pytest.approx(0.5)  # uncapped
+
+
+# ---------- R4 (2026-05-04): allowlist gate ----------
+
+
+def test_r4_allowlist_blocks_activation_of_non_listed_signal(monkeypatch) -> None:
+    """Even with positive IC, a signal not in ACTIVE_ALPHA_SIGNALS stays inactive.
+
+    Reproduces the 2026-05-04 regression: gfs_ecmwf_divergence had been
+    deactivated by the operator (negative lifetime IC) but a positive
+    short-window IC would have re-activated it overnight without R4.
+    """
+    monkeypatch.setenv(
+        "ACTIVE_ALPHA_SIGNALS", "emos_edge,opening_odds,metar_momentum"
+    )
+    decision = decide(
+        "gfs_ecmwf_divergence",
+        {"gfs_ecmwf_divergence": 0.05},  # positive IC
+        current={},
+        plan={},
+        denom=0.05,
+    )
+    assert decision.status == ICStatus.MEASURED
+    assert decision.new_record.is_active is False  # blocked by allowlist
+    # Weight is still computed for visibility, just not activated
+    assert decision.new_record.ic == 0.05
+
+
+def test_r4_allowlist_permits_activation_of_listed_signal(monkeypatch) -> None:
+    """Signals in ACTIVE_ALPHA_SIGNALS activate normally on positive IC."""
+    monkeypatch.setenv(
+        "ACTIVE_ALPHA_SIGNALS", "emos_edge,opening_odds,metar_momentum"
+    )
+    decision = decide(
+        "emos_edge",
+        {"emos_edge": 0.17},
+        current={},
+        plan={},
+        denom=0.17,
+    )
+    assert decision.status == ICStatus.MEASURED
+    assert decision.new_record.is_active is True
+    assert decision.new_record.weight == pytest.approx(1.0)
+
+
+def test_r4_allowlist_default_when_env_unset(monkeypatch) -> None:
+    """Default allowlist matches the May 4, 2026 working baseline."""
+    monkeypatch.delenv("ACTIVE_ALPHA_SIGNALS", raising=False)
+    # emos_edge in default → activated
+    d_emos = decide("emos_edge", {"emos_edge": 0.10}, {}, {}, denom=0.10)
+    assert d_emos.new_record.is_active is True
+    # nbm_bias not in default → blocked
+    d_nbm = decide("nbm_bias", {"nbm_bias": 0.10}, {}, {}, denom=0.10)
+    assert d_nbm.new_record.is_active is False
+
+
+def test_r4_allowlist_custom_env(monkeypatch) -> None:
+    """Operator can extend the allowlist via env var."""
+    monkeypatch.setenv("ACTIVE_ALPHA_SIGNALS", "emos_edge,new_experimental_signal")
+    d_new = decide(
+        "new_experimental_signal",
+        {"new_experimental_signal": 0.08},
+        {},
+        {},
+        denom=0.08,
+    )
+    assert d_new.new_record.is_active is True
+    # Previously-allowlisted signal removed from env → blocked
+    d_om = decide("opening_odds", {"opening_odds": 0.08}, {}, {}, denom=0.08)
+    assert d_om.new_record.is_active is False

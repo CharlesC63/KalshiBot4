@@ -35,6 +35,7 @@ health_check can track consecutive bad days.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
@@ -43,6 +44,38 @@ from loguru import logger
 
 from kalshibot4.agents.alpha_miner.plan_loader import PlanRecord
 from kalshibot4.shared.models import AlphaWeightRecord
+
+# R4 (2026-05-04): Activation allowlist. Only signals listed here may be
+# flipped to is_active=True by the alpha_miner — even when the measured
+# IC is positive. This makes the operator (env var / config) the
+# activation gate, not the miner. Prevents the recurrence pattern where
+# a previously-disabled negative-IC signal (e.g. gfs_ecmwf_divergence,
+# nbm_bias) gets re-enabled overnight after one positive-IC training
+# window. To activate a new signal, append its id to ACTIVE_ALPHA_SIGNALS
+# in /etc/kb4/kb4.env and bounce the miner.
+#
+# Default of "emos_edge,opening_odds,metar_momentum" matches the May 4,
+# 2026 working baseline (snapshot s3://kalshibot4-staging/alpha_store/
+# working_baseline_20260504.json, git tag working-baseline-20260504).
+_DEFAULT_ACTIVE_ALPHA_SIGNALS = "emos_edge,opening_odds,metar_momentum"
+
+
+def _load_active_alpha_signals() -> frozenset[str]:
+    """Read the allowlist from ACTIVE_ALPHA_SIGNALS env var (comma-sep).
+
+    Read at import time AND on each call site that uses
+    ``is_signal_allowlisted`` so changes to the env var (via systemd
+    EnvironmentFile reload + miner bounce) take effect on the next
+    nightly run without a code change.
+    """
+    raw = os.getenv("ACTIVE_ALPHA_SIGNALS", _DEFAULT_ACTIVE_ALPHA_SIGNALS)
+    return frozenset(s.strip() for s in raw.split(",") if s.strip())
+
+
+def is_signal_allowlisted(signal_id: str) -> bool:
+    """True if ``signal_id`` is in the operator-controlled allowlist."""
+    return signal_id in _load_active_alpha_signals()
+
 
 # If the miner's IC comes back as exactly 0.0, we treat that as
 # "not measurable this window" and preserve, because our compute_signal_ic
@@ -160,7 +193,19 @@ def decide(
     else:
         new_weight = pos
 
-    is_active = ic > 0
+    # R4 (2026-05-04): allowlist gate. A measured-positive IC alone is
+    # not sufficient to activate a signal — the signal must also appear
+    # in ACTIVE_ALPHA_SIGNALS. This blocks the miner from re-enabling
+    # signals that were intentionally deactivated by the operator (the
+    # gfs_ecmwf_divergence / nbm_bias recurrence we saw on 2026-05-04).
+    in_allowlist = is_signal_allowlisted(signal_id)
+    is_active = ic > 0 and in_allowlist
+    if ic > 0 and not in_allowlist:
+        logger.info(
+            "R4 allowlist: signal {} measured positive IC={:+.4f} but is "
+            "not in ACTIVE_ALPHA_SIGNALS; keeping is_active=False.",
+            signal_id, ic,
+        )
 
     probation_capped = False
     if plan_rec is not None and plan_rec.probation and is_active:

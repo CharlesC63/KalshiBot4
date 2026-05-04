@@ -109,6 +109,11 @@ def test_run_end_to_end(
     n_seeded = _seed_trade_history(aws_s3, target_signal, n_days=5)
     assert n_seeded >= 10
 
+    # R4 (2026-05-04): the activation allowlist is operator-controlled
+    # via ACTIVE_ALPHA_SIGNALS. The end-to-end test seeds a single
+    # signal and asserts it becomes active, so the env must include it.
+    monkeypatch.setenv("ACTIVE_ALPHA_SIGNALS", target_signal)
+
     # Patch client constructors so main.run() uses our mocks.
     def _s3_from_settings(*, bucket: str | None = None) -> S3Client:
         return S3Client(conn=aws_s3, bucket=BUCKET)
