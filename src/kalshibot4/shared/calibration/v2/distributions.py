@@ -546,3 +546,145 @@ def predict_non_gaussian_as_forecast(
     mu_cal = a + b * ensemble_mean
     sigma_cal = float(np.sqrt(max(EPSILON, c + d * ensemble_std ** 2)))
     return _make_forecast(mu_cal, sigma_cal, ensemble_mean, ensemble_std, params)
+
+
+# ---------------------------------------------------------------------------
+# v4 §3 Day 9-10 (re-spec) — calibrated-distribution blend helpers.
+# ---------------------------------------------------------------------------
+
+
+def fit_skewnorm_residuals(
+    ensemble_mean: np.ndarray,
+    observations: np.ndarray,
+) -> tuple[float, float, float, float]:
+    """Fit a skew-normal residual model: obs ≈ a + b·μ_ens + SkewNormal(α, scale).
+
+    Linear baseline via least squares, then ``scipy.stats.skewnorm.fit`` on the
+    residuals to recover ``(alpha, loc, scale)``. The residual ``loc`` is folded
+    back into the intercept ``a`` so the returned residual distribution is
+    centred at zero. Falls back to a symmetric Gaussian (alpha=0) on fit
+    failure. ``alpha`` is clipped to ``±25`` to avoid numerically unstable tails.
+
+    Returns:
+        Tuple ``(a, b, alpha, scale)``.
+    """
+    from scipy.stats import skewnorm
+
+    mu_ens = np.asarray(ensemble_mean, dtype=np.float64)
+    obs = np.asarray(observations, dtype=np.float64)
+
+    # Linear baseline.
+    if len(mu_ens) >= 2 and np.std(mu_ens) > 1e-9:
+        b, a = np.polyfit(mu_ens, obs, 1)
+    else:
+        b, a = 1.0, 0.0
+    a = float(a)
+    b = float(b)
+    residuals = obs - (a + b * mu_ens)
+
+    try:
+        alpha, loc, scale = skewnorm.fit(residuals)
+        alpha = float(np.clip(alpha, -25.0, 25.0))
+        scale = float(max(scale, 1e-6))
+        # Fold the residual location into the intercept so the returned residual
+        # distribution is centred at zero.
+        a = a + float(loc)
+    except Exception as exc:
+        logger.warning("skewnorm.fit failed ({}); symmetric fallback.", exc)
+        alpha = 0.0
+        scale = float(max(np.std(residuals), 1e-3))
+
+    return a, b, alpha, scale
+
+
+def sample_skewnorm_conditional(
+    a: float,
+    b: float,
+    alpha: float,
+    scale: float,
+    ensemble_mean: np.ndarray,
+    n_samples: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Draw ``(n_samples, n_obs)`` samples from ``a + b·μ_ens + SkewNormal(α, scale)``.
+
+    Uses ``scipy.stats.skewnorm.rvs`` for the residual draw with ``loc=0`` (the
+    location was folded into ``a`` by :func:`fit_skewnorm_residuals`).
+    """
+    from scipy.stats import skewnorm
+
+    mu_ens = np.asarray(ensemble_mean, dtype=np.float64)
+    n_obs = len(mu_ens)
+    locations = a + b * mu_ens
+    residuals = skewnorm.rvs(
+        a=alpha, loc=0.0, scale=max(scale, 1e-6),
+        size=(n_samples, n_obs), random_state=rng,
+    )
+    return locations[None, :] + residuals
+
+
+def sample_student_t_conditional(
+    mu: np.ndarray,
+    sigma: np.ndarray,
+    nu: float,
+    n_samples: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Draw ``(n_samples, n_obs)`` samples from Student-t(μ, σ, ν).
+
+    Uses scaled standard Student-t draws so the distribution has location ``μ``
+    and scale ``σ`` (i.e. ``X = μ + σ·T_ν``).
+    """
+    mu = np.asarray(mu, dtype=np.float64)
+    sigma = np.asarray(sigma, dtype=np.float64)
+    nu = max(float(nu), 2.0)
+    n_obs = len(mu)
+    standard = student_t.rvs(df=nu, size=(n_samples, n_obs), random_state=rng)
+    return mu[None, :] + sigma[None, :] * standard
+
+
+def mixture_crps_monte_carlo(
+    samples_d1: np.ndarray,
+    samples_d2: np.ndarray,
+    weight_d1: float,
+    observations: np.ndarray,
+    rng: np.random.Generator,
+    samples_d1_b: np.ndarray | None = None,
+    samples_d2_b: np.ndarray | None = None,
+) -> float:
+    """Mixture CRPS via the empirical-CDF identity ``CRPS = E|X-y| − ½·E|X-X'|``.
+
+    The mixture is realised as a Bernoulli selector: each Monte-Carlo draw picks
+    component D1 with probability ``weight_d1``, D2 with probability ``1-w``. To
+    estimate ``E|X-X'|`` correctly *at the boundary cases* ``w=0`` and ``w=1``,
+    the function needs an *independent* second draw from each component — pass
+    ``samples_d1_b`` / ``samples_d2_b`` for the cleanest estimate. When omitted,
+    a within-batch permutation along the MC axis is used as a proxy (slightly
+    biased at the corners but acceptable for the optimiser's interior).
+
+    Returns:
+        Scalar mean CRPS over the observation axis.
+    """
+    s1 = np.asarray(samples_d1, dtype=np.float64)
+    s2 = np.asarray(samples_d2, dtype=np.float64)
+    obs = np.asarray(observations, dtype=np.float64)
+    w = float(np.clip(weight_d1, 0.0, 1.0))
+    n_mc, n_obs = s1.shape
+
+    selector = rng.random((n_mc, n_obs)) < w
+    mix = np.where(selector, s1, s2)
+
+    if samples_d1_b is not None and samples_d2_b is not None:
+        s1b = np.asarray(samples_d1_b, dtype=np.float64)
+        s2b = np.asarray(samples_d2_b, dtype=np.float64)
+        selector2 = rng.random((n_mc, n_obs)) < w
+        mix2 = np.where(selector2, s1b, s2b)
+    else:
+        # Within-batch permutation proxy.
+        perm = rng.permutation(n_mc)
+        selector2 = rng.random((n_mc, n_obs)) < w
+        mix2 = np.where(selector2, s1[perm], s2[perm])
+
+    e_xy = np.mean(np.abs(mix - obs[None, :]), axis=0)
+    e_xx = np.mean(np.abs(mix - mix2), axis=0)
+    return float(np.mean(e_xy - 0.5 * e_xx))
