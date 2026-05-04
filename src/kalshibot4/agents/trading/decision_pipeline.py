@@ -60,6 +60,24 @@ from kalshibot4.shared.settlement.parsing import (
 )
 
 
+def _band_kelly_mult(mid_prob: float) -> float:
+    """FIX-EMOS-6 per-band Kelly multiplier.
+
+    Bins follow the master roadmap: most-informed band [0.40,0.60) keeps
+    full Kelly, soft shoulders [0.30,0.40) and [0.60,0.70) take 0.7x,
+    lottery longshots [0.15,0.30) and [0.70,0.85) take 0.5x. Anything
+    outside the dampened range falls back to 1.0 — extremes are already
+    fenced by ``MAX_EDGE_ABS`` upstream.
+    """
+    if 0.40 <= mid_prob < 0.60:
+        return 1.0
+    if 0.30 <= mid_prob < 0.40 or 0.60 <= mid_prob < 0.70:
+        return 0.7
+    if 0.15 <= mid_prob < 0.30 or 0.70 <= mid_prob < 0.85:
+        return 0.5
+    return 1.0
+
+
 @dataclass
 class DecisionContext:
     """Per-cycle state Agent 2 passes into the pipeline.
@@ -224,6 +242,36 @@ async def _decide_and_execute_inner(
         is_buy_yes=(side == "YES"),
         is_maker=True,
     )
+
+    # FIX-EMOS-5: per-station Kelly dampener (training_n)
+    training_n = int(getattr(forecast, "training_n", 0) or 0)
+    station_kelly_mult = max(0.05, min(1.0, training_n / 30.0))
+
+    # FIX-EMOS-6: per-band Kelly dampener (mid_prob)
+    band_kelly_mult = _band_kelly_mult(market_price_yes)
+
+    dampener = station_kelly_mult * band_kelly_mult
+    kelly_fraction_pre = kelly_fraction
+    kelly_fraction = kelly_fraction * dampener
+
+    metrics.KELLY_STATION_MULTIPLIER.labels(station=station).set(station_kelly_mult)
+    metrics.KELLY_BAND_MULTIPLIER.set(band_kelly_mult)
+    metrics.KELLY_COMBINED_DAMPENER.set(dampener)
+
+    logger.info(
+        "kelly_dampener station={} training_n={} station_mult={:.3f} "
+        "mid_prob={:.3f} band_mult={:.3f} dampener={:.3f} "
+        "kelly_pre={:.4f} kelly_post={:.4f}",
+        station,
+        training_n,
+        station_kelly_mult,
+        market_price_yes,
+        band_kelly_mult,
+        dampener,
+        kelly_fraction_pre,
+        kelly_fraction,
+    )
+
     if kelly_fraction <= 0:
         return _reject(ticker, "kelly_zero", "fee-aware Kelly fraction is 0")
 
