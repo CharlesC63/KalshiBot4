@@ -262,19 +262,34 @@ def cmd_grid(args: argparse.Namespace, *, s3: S3Client | None = None) -> int:
     targets = _split_csv(args.targets)
     cells = enumerate_grid()
     asof = _parse_asof(args.date)
+    # Calendar window large enough to retrieve >=GRID_WINDOW_DAYS actual
+    # samples even when ingestion has gaps (staging routinely shows
+    # 24 samples in a 30-day calendar window). After fetch we trim to
+    # the most recent GRID_WINDOW_DAYS samples to match the spec's
+    # 21/9 split exactly.
+    fetch_days = max(GRID_WINDOW_DAYS, args.fetch_window_days)
 
     records: list[dict[str, Any]] = []
     for station in stations:
         for target in targets:
             arrays = _fetch_window(
-                s3, station, target, window_days=GRID_WINDOW_DAYS, asof=asof,
+                s3, station, target, window_days=fetch_days, asof=asof,
             )
-            if len(arrays[3]) < GRID_WINDOW_DAYS:
+            n = len(arrays[3])
+            if n < GRID_WINDOW_DAYS:
                 logger.warning(
-                    "grid: %s/%s only n=%d, expected %d — skipping",
-                    station, target, len(arrays[3]), GRID_WINDOW_DAYS,
+                    "grid: %s/%s only n=%d, expected >=%d — skipping",
+                    station, target, n, GRID_WINDOW_DAYS,
                 )
                 continue
+            # Trim to the most recent GRID_WINDOW_DAYS samples (arrays
+            # are already chronological from list_training_samples).
+            arrays = (
+                arrays[0][-GRID_WINDOW_DAYS:],
+                arrays[1][-GRID_WINDOW_DAYS:],
+                arrays[2][-GRID_WINDOW_DAYS:],
+                arrays[3][-GRID_WINDOW_DAYS:],
+            )
             train, hold = _split(arrays, holdout_days=GRID_HOLDOUT_DAYS)
             for cell in cells:
                 rec = _run_one_cell(station, target, train, hold, cell)
@@ -555,6 +570,15 @@ def build_parser() -> argparse.ArgumentParser:
     pg.add_argument("--targets", required=True, help="Comma-separated, e.g. max,min")
     pg.add_argument("--date", help="ISO asof date; defaults to today UTC.")
     pg.add_argument("--output", help="Path to write JSON; defaults to stdout.")
+    pg.add_argument(
+        "--fetch-window-days", type=int, default=90,
+        help=(
+            "Calendar window passed to fetch_training_arrays_v2. Larger than "
+            "GRID_WINDOW_DAYS so we still get 30 samples when ingestion has "
+            "gaps. Trimmed to the most recent 30 samples after fetch. "
+            "Default 90."
+        ),
+    )
 
     prep = sub.add_parser("replay", help="Replay frozen S3 coefs against current arrays.")
     prep.add_argument("--coefs-from", required=True, help="S3 key, e.g. emos_params_v2/KNYC/max.json")
