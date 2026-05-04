@@ -126,6 +126,25 @@ ALPHA_SUM_ABS_WEIGHTS = Gauge(
     "Sum of |weight| across all alpha_weights:* records in Redis.",
 )
 
+# ---- FIX-EMOS-5/-6: Kelly dampeners (training_n + mid_prob band) ----
+# Last value observed per dispatch decision; used to chart how aggressively
+# the pipeline is shrinking Kelly while EMOS is still under-trained or the
+# market is in a known low-edge band.
+
+KELLY_STATION_MULTIPLIER = Gauge(
+    "kb4_kelly_station_multiplier",
+    "FIX-EMOS-5 per-station Kelly dampener (min(1, training_n/30), floor 0.05).",
+    ["station"],
+)
+KELLY_BAND_MULTIPLIER = Gauge(
+    "kb4_kelly_band_multiplier",
+    "FIX-EMOS-6 per-band Kelly dampener (mid_prob bin: 1.0 / 0.7 / 0.5).",
+)
+KELLY_COMBINED_DAMPENER = Gauge(
+    "kb4_kelly_combined_dampener",
+    "Product of station and band Kelly dampeners (FIX-EMOS-5 * FIX-EMOS-6).",
+)
+
 # ---- Agent 3: EMOS Refitter ----
 
 EMOS_FIT_DURATION_SECONDS = Histogram(
