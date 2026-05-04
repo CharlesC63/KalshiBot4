@@ -31,6 +31,41 @@ MIN_CONTRACTS = 1
 MAX_CONTRACTS = 15
 MAX_KELLY_CAP = 0.20
 
+
+def _resolved_max_risk_per_trade_dollars() -> float:
+    """Read `Settings.MAX_RISK_PER_TRADE` (dollars).
+
+    `0` (default) disables the env override — only the 3%-of-bankroll
+    Kelly cap applies. Non-zero values TIGHTEN the cap via `min(env, 3%)`.
+    Never loosens. See Finding C in the 2026-04-21 audit.
+    """
+    try:
+        from kalshibot4.shared.config.settings import settings as _s
+
+        val = float(_s.MAX_RISK_PER_TRADE or 0.0)
+    except Exception:  # noqa: BLE001
+        val = 0.0
+    return max(0.0, val)
+
+
+def _resolved_kelly_scale_max() -> float:
+    """Read `Settings.KELLY_SCALE_MAX` — hard ceiling on the fractional Kelly.
+
+    Defensive: on any failure, return `MAX_KELLY_CAP` (0.20 — the pre-existing
+    code-level ceiling) so we never accidentally LOOSEN sizing via a
+    misconfigured env read. See the shadow-mode risk tightening
+    (2026-04-25).
+    """
+    try:
+        from kalshibot4.shared.config.settings import settings as _s
+
+        val = float(_s.KELLY_SCALE_MAX)
+    except Exception:  # noqa: BLE001
+        return MAX_KELLY_CAP
+    if val <= 0:
+        return MAX_KELLY_CAP
+    return val
+
 STATION_REGIONS: dict[str, str] = {
     "KNYC": "northeast", "KBOS": "northeast", "KDCA": "northeast",
     "KMDW": "midwest", "KMSP": "midwest",
@@ -148,7 +183,11 @@ def compute_fee_aware_kelly(
     kelly = (p * net_win - (1.0 - p) * cost) / net_win
     if kelly <= 0:
         return 0.0
-    return min(kelly * kelly_multiplier, MAX_KELLY_CAP)
+    # Hard ceiling = min(code-level MAX_KELLY_CAP, env KELLY_SCALE_MAX).
+    # The env cap TIGHTENS — never loosens — the code ceiling.
+    env_cap = _resolved_kelly_scale_max()
+    hard_cap = min(MAX_KELLY_CAP, env_cap)
+    return min(kelly * kelly_multiplier, hard_cap)
 
 
 def _estimate_correlation(opp1: BetOpportunity, opp2: BetOpportunity) -> float:
@@ -193,16 +232,25 @@ def apply_risk_controls(
         return order
 
     if bankroll > 0:
-        max_dollar = bankroll * MAX_SINGLE_BET_PCT
+        # Effective per-trade dollar ceiling = min(3%-of-bankroll, env override).
+        # Env override of 0 (unset) means only the 3% cap applies — safe default.
+        pct_cap = bankroll * MAX_SINGLE_BET_PCT
+        env_cap = _resolved_max_risk_per_trade_dollars()
+        max_dollar = min(pct_cap, env_cap) if env_cap > 0 else pct_cap
         order_dollar = order.contracts * order.price_cents / 100.0
         if order_dollar > max_dollar:
             old = order.contracts
             order.contracts = (
                 max(1, int(max_dollar * 100 / order.price_cents)) if order.price_cents > 0 else 0
             )
+            cap_source = (
+                f"{MAX_SINGLE_BET_PCT:.0%} bankroll"
+                if env_cap <= 0 or pct_cap <= env_cap
+                else f"MAX_RISK_PER_TRADE=${env_cap:.2f}"
+            )
             order.risk_controls_applied.append(
                 f"CAPPED: {old} -> {order.contracts} contracts "
-                f"({MAX_SINGLE_BET_PCT:.0%} max = ${max_dollar:.2f})"
+                f"(cap={cap_source}, max=${max_dollar:.2f})"
             )
 
     if bankroll > 0:

@@ -291,6 +291,15 @@ class EMOSParamsV2:
     #                      too few samples or the per-regime fit raised.
     fallback_from: Literal["stage2->stage1", "stage3->pooled"] | None = None
 
+    # Track J: per-regime EMOSParamsV2 sub-blobs for Stage 3 dispatch.
+    # Populated by the Stage 3 fitter (``fit_stage3_live_source.py``) and
+    # carried through Redis / S3 loaders so ``predict_v2`` can pass it as
+    # ``params_by_regime`` to :func:`predict_per_regime`. Keys are regime
+    # labels (e.g. ``"downslope"``, ``"quiescent"``, ``"upslope"``) plus the
+    # sentinel ``"_pooled"``. Values are dicts that each round-trip through
+    # :class:`EMOSParamsV2`.  None on Stage-1/Stage-2 blobs (the common case).
+    _regime_params: dict[str, dict] | None = None
+
     # ------------------------------------------------------------------ #
     # Convenience accessors for the classical four parameters              #
     # ------------------------------------------------------------------ #

@@ -202,7 +202,9 @@ def _parse_ticker_date(date_str: str) -> date | None:
     try:
         if len(date_str) == 8:
             return date(int(date_str[:4]), int(date_str[4:6]), int(date_str[6:8]))
-        return datetime.strptime(date_str, "%d%b%y").date()
+        # FIX-A (kb4_p1): Kalshi 7-char ticker dates are YYMMMDD (e.g. 26MAY01 = 2026-05-01).
+        # Old format string %d%b%y mis-parsed as DDMMMYY -> 2001-05-26. %y maps 00-68 -> 2000-2068.
+        return datetime.strptime(date_str, "%y%b%d").date()
     except (ValueError, IndexError):
         return None
 

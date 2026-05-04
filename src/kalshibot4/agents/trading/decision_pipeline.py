@@ -28,9 +28,11 @@ return `None`.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 from loguru import logger
@@ -60,24 +62,6 @@ from kalshibot4.shared.settlement.parsing import (
 )
 
 
-def _band_kelly_mult(mid_prob: float) -> float:
-    """FIX-EMOS-6 per-band Kelly multiplier.
-
-    Bins follow the master roadmap: most-informed band [0.40,0.60) keeps
-    full Kelly, soft shoulders [0.30,0.40) and [0.60,0.70) take 0.7x,
-    lottery longshots [0.15,0.30) and [0.70,0.85) take 0.5x. Anything
-    outside the dampened range falls back to 1.0 — extremes are already
-    fenced by ``MAX_EDGE_ABS`` upstream.
-    """
-    if 0.40 <= mid_prob < 0.60:
-        return 1.0
-    if 0.30 <= mid_prob < 0.40 or 0.60 <= mid_prob < 0.70:
-        return 0.7
-    if 0.15 <= mid_prob < 0.30 or 0.70 <= mid_prob < 0.85:
-        return 0.5
-    return 1.0
-
-
 @dataclass
 class DecisionContext:
     """Per-cycle state Agent 2 passes into the pipeline.
@@ -91,13 +75,26 @@ class DecisionContext:
     registry: AlphaRegistry
     market_titles: dict[str, str] = field(default_factory=dict)
     signal_context: dict[str, Any] = field(default_factory=dict)
+    # FIX-R1 (kb4_round2): the alpha watchdog flips this event when
+    # the live alpha portfolio goes degenerate. The decision pipeline
+    # below short-circuits on it, replacing the deleted kill-bridge
+    # with a reversible PAUSE (process keeps running, watchdog clears
+    # on recovery). Round-1 wired the producer; round-2 wires the
+    # consumer.
+    stop_trading_event: asyncio.Event | None = None
 
 
 def build_default_context(redis_client: RedisClient) -> DecisionContext:
-    """Build a fresh context with the canonical 8 signals registered."""
+    """Build a fresh context with the canonical 9 signals registered."""
     registry = AlphaRegistry()
     register_default_signals(registry)
-    return DecisionContext(redis=redis_client, registry=registry)
+    ctx = DecisionContext(redis=redis_client, registry=registry)
+    # FIX-R3B-3: hand the redis_client into signal_context so opening_odds
+    # (and any future cross-tick signal) can persist its anchor across
+    # process restarts. Read-only contract: signals MUST NOT mutate Redis
+    # outside their own namespaced key prefix.
+    ctx.signal_context["redis_client"] = redis_client
+    return ctx
 
 
 async def decide_and_execute(
@@ -127,6 +124,22 @@ async def _decide_and_execute_inner(
     if orderbook.best_bid is None or orderbook.best_ask is None:
         return _reject(ticker, "empty_orderbook", "no bid or ask")
 
+    # FIX-R1 (kb4_round2): alpha-watchdog pause gate. The watchdog
+    # flips `stop_trading_event` after 3 consecutive degenerate
+    # alpha-portfolio reads; clear it when health returns. Until
+    # that happens, refuse to open new positions. Reversible — the
+    # process stays alive (no kill-bridge); the next healthy cycle
+    # auto-resumes trading.
+    if (
+        context.stop_trading_event is not None
+        and context.stop_trading_event.is_set()
+    ):
+        return _reject(
+            ticker,
+            "alpha_watchdog_paused",
+            "alpha portfolio degenerate — watchdog paused trading",
+        )
+
     title = context.market_titles.get(ticker, "")
     structure = parse_kalshi_market_structure(ticker, title)
     if not structure.station_icao:
@@ -143,6 +156,25 @@ async def _decide_and_execute_inner(
     if structure.target_date is None:
         return _reject(ticker, "no_target_date", f"ticker {ticker!r} missing settlement date")
 
+    # Finding C wiring (2026-04-21 audit): HOURS_BEFORE_CLOSE env is now
+    # respected. `0` disables the filter. Settlement-time proxy = target_date
+    # + 1 day @ 06:00 UTC (midpoint across US time zones; always biases TOWARD
+    # accepting markets, i.e. it *over*-estimates hours-remaining, so this is
+    # a strict ceiling that can only reject markets clearly too far out).
+    hours_cap = _resolved_hours_before_close()
+    if hours_cap > 0:
+        settle_at = datetime.combine(
+            structure.target_date + timedelta(days=1),
+            time(hour=6, minute=0, tzinfo=UTC),
+        )
+        hours_remaining = (settle_at - datetime.now(tz=UTC)).total_seconds() / 3600.0
+        if hours_remaining > hours_cap:
+            return _reject(
+                ticker,
+                "hours_before_close",
+                f"settlement ~{hours_remaining:.1f}h away > cap {hours_cap}h",
+            )
+
     target = "max" if structure.market_type == "high_temp" else "min"
 
     forecast = await asyncio.to_thread(context.redis.get_calibrated_forecast, station, target)
@@ -155,8 +187,31 @@ async def _decide_and_execute_inner(
     await asyncio.to_thread(_apply_live_alpha_weights, context)
 
     market_price_yes = orderbook.mid_price / 100.0 if orderbook.mid_price else 0.5
+
+    # Settlement probability is our EMOS-calibrated P(YES) — compute FIRST so
+    # the `emos_edge` alpha signal can read it from signal_context. This is
+    # the primary edge source validated by the 60-day 2026 OOS backtest
+    # (Spearman IC=0.335, win rate 87% at |edge|>=0.03).
+    settlement = compute_settlement_probability(
+        forecast,
+        ticker,
+        title,
+        station,
+        structure.target_date,
+    )
+    context.signal_context["settlement_p_yes"] = settlement.p_yes
+
+    # Fetch METAR observations + compute forecast fingerprint so metar_momentum,
+    # intraday_trend, and stale_market_detector can actually run. Both reads are
+    # advisory — on failure we fall back to None and the consuming signals
+    # short-circuit to edge=0.0 (they all null-guard).
+    metar_obs = await asyncio.to_thread(_safe_get_metar, context.redis, station)
+    forecast_fingerprint = _forecast_fingerprint(forecast)
+
     combined = _compute_combined_edge(
-        ticker, station, market_price_yes, orderbook, forecast, context
+        ticker, station, market_price_yes, orderbook, forecast, context,
+        target=target, target_date=structure.target_date,
+        metar_obs=metar_obs, forecast_timestamp=forecast_fingerprint,
     )
 
     if abs(combined.raw_edge) < 1e-6:
@@ -165,13 +220,57 @@ async def _decide_and_execute_inner(
     # Side selection: positive edge → YES is underpriced → buy YES.
     side = "YES" if combined.raw_edge > 0 else "NO"
 
-    settlement = compute_settlement_probability(
-        forecast,
-        ticker,
-        title,
-        station,
-        structure.target_date,
-    )
+    # Hard upper cap on |edge|. Trades at |edge|>MAX_EDGE_ABS tend to rely on
+    # forecast-skill artifacts that won't reproduce live (see
+    # backtest_skeptical_reaudit.md — 80% of inflated OOS returns came from
+    # this tail). Skip them.
+    max_edge_abs = _resolved_max_edge_abs()
+    if abs(combined.raw_edge) > max_edge_abs:
+        logger.info(
+            "SKIP: edge_abs {:.4f} > MAX_EDGE_ABS {:.4f} (tail risk, "
+            "forecast likely overconfident)",
+            abs(combined.raw_edge),
+            max_edge_abs,
+        )
+        return _reject(
+            ticker,
+            "edge_abs_tail",
+            f"|edge|={abs(combined.raw_edge):.4f} > {max_edge_abs:.4f}",
+        )
+
+    # YES-side lottery guard: buying YES at mid_prob <0.15 has poor OOS WR
+    # (29%, 2/7 in the 60-day re-audit). Skip those — edge, if any, is
+    # variance noise on a lottery ticket.
+    mid_prob = market_price_yes
+    if side == "YES" and mid_prob < 0.15:
+        logger.info(
+            "SKIP: YES-side lottery (mid_prob {:.4f} < 0.15)", mid_prob
+        )
+        return _reject(
+            ticker,
+            "yes_lottery",
+            f"YES at mid_prob={mid_prob:.4f} < 0.15",
+        )
+
+    # 40-50c band tightener (Track C, 2026-05-01 calibration audit).
+    # Bucket 40-50c showed -8.2pp hit-rate miss and -26% ROI in the live
+    # trade ledger — selection problem. Tighten the edge_abs floor in this
+    # band only (other bands unchanged): require |edge| > 0.06 (vs the
+    # global 0.04 floor implied by MIN_NET_EDGE + fees) before this band
+    # is allowed past pre-conviction filters.
+    edge_abs = abs(combined.raw_edge)
+    if 0.40 <= mid_prob < 0.50 and edge_abs <= 0.06:
+        logger.info(
+            "SKIP: blocked_by_low_conviction_40_50 mid_prob={:.4f} edge_abs={:.4f}",
+            mid_prob,
+            edge_abs,
+        )
+        return _reject(
+            ticker,
+            "low_conviction_40_50",
+            f"mid_prob={mid_prob:.4f} in [0.40,0.50), "
+            f"edge_abs={edge_abs:.4f} <= 0.06 (band-tightened floor)",
+        )
 
     conviction = conviction_mod.score(
         raw_edge=abs(combined.raw_edge),
@@ -184,11 +283,14 @@ async def _decide_and_execute_inner(
     )
 
     if not conviction.passes_conviction:
+        score_pass = conviction.total_score >= conviction.min_conviction_for_city
         return _reject(
             ticker,
             "low_conviction",
-            f"{conviction.total_score:.1f} < {conviction.min_conviction_for_city} "
-            f"(edge_pass={conviction.passes_min_edge})",
+            f"score={conviction.total_score:.1f} "
+            f"(min={conviction.min_conviction_for_city}, pass={score_pass}) "
+            f"edge={conviction.fee_adjusted_edge*100:+.1f}c "
+            f"(pass={conviction.passes_min_edge})",
         )
 
     risk_state = await asyncio.to_thread(rsr.rebuild_live_risk_state, context.redis)
@@ -206,6 +308,10 @@ async def _decide_and_execute_inner(
 
     active_tickers = await asyncio.to_thread(context.redis.get_active_tickers)
     bracket_map = _load_bracket_map(context.redis, structure, ticker)
+    # Track B (2026-05-01): per-ticker daily $ cap, defense-in-depth.
+    ticker_deployed_cents = await asyncio.to_thread(
+        rsr.get_ticker_deployed, context.redis, ticker
+    )
     filter_result = trade_filter_mod.check(
         ticker=ticker,
         city=_city_from_station(station),
@@ -215,6 +321,8 @@ async def _decide_and_execute_inner(
         bankroll_cents=risk_state.current_balance_cents,
         active_tickers=active_tickers,
         city_date_brackets=bracket_map,
+        ticker_deployed_cents=ticker_deployed_cents,
+        proposed_cost_cents=0,  # pre-sizing pass; sizing path re-checks below
     )
     if not filter_result.passed:
         return _reject(
@@ -242,38 +350,24 @@ async def _decide_and_execute_inner(
         is_buy_yes=(side == "YES"),
         is_maker=True,
     )
-
-    # FIX-EMOS-5: per-station Kelly dampener (training_n)
-    training_n = int(getattr(forecast, "training_n", 0) or 0)
-    station_kelly_mult = max(0.05, min(1.0, training_n / 30.0))
-
-    # FIX-EMOS-6: per-band Kelly dampener (mid_prob)
-    band_kelly_mult = _band_kelly_mult(market_price_yes)
-
-    dampener = station_kelly_mult * band_kelly_mult
-    kelly_fraction_pre = kelly_fraction
-    kelly_fraction = kelly_fraction * dampener
-
-    metrics.KELLY_STATION_MULTIPLIER.labels(station=station).set(station_kelly_mult)
-    metrics.KELLY_BAND_MULTIPLIER.set(band_kelly_mult)
-    metrics.KELLY_COMBINED_DAMPENER.set(dampener)
-
-    logger.info(
-        "kelly_dampener station={} training_n={} station_mult={:.3f} "
-        "mid_prob={:.3f} band_mult={:.3f} dampener={:.3f} "
-        "kelly_pre={:.4f} kelly_post={:.4f}",
-        station,
-        training_n,
-        station_kelly_mult,
-        market_price_yes,
-        band_kelly_mult,
-        dampener,
-        kelly_fraction_pre,
-        kelly_fraction,
-    )
-
     if kelly_fraction <= 0:
         return _reject(ticker, "kelly_zero", "fee-aware Kelly fraction is 0")
+
+    # Track D (2026-05-01): 60-70c band-specific Kelly dampener.
+    # Bucket 60-70c is calibrated correctly (74.4% pred / 75.8% actual) but
+    # lost -$1,798 (-28.3% ROI) on fees + adverse selection — sizing problem.
+    # Multiply final size by 0.70 in this band only.
+    if 0.60 <= market_price_yes < 0.70:
+        prev_kf = kelly_fraction
+        kelly_fraction = kelly_fraction * 0.70
+        logger.info(
+            "size_dampener_60_70_applied ticker={} mid_prob={:.4f} "
+            "kelly={:.4f}->{:.4f} (x0.70)",
+            ticker,
+            market_price_yes,
+            prev_kf,
+            kelly_fraction,
+        )
 
     bankroll_dollars = max(0.0, risk_state.current_balance_cents / 100.0)
     raw_dollars = kelly_fraction * bankroll_dollars * size_multiplier
@@ -302,6 +396,19 @@ async def _decide_and_execute_inner(
             "; ".join(sized.risk_controls_applied) or "0 contracts after risk controls",
         )
 
+    # Asymmetric-payoff notional cap.
+    # Rationale: Kelly is driven by (edge, variance) and is blind to raw payoff
+    # asymmetry at the tails (e.g. 98c NO = 2c max gain vs 98c max loss). When
+    # max_gain_per_contract is tiny, cap notional at a small fixed dollar amount
+    # regardless of what Kelly proposed. See 2026-04-21 MIA incident.
+    sized = _apply_asymmetric_payoff_cap(sized, ticker=ticker)
+    if sized.contracts <= 0:
+        return _reject(
+            ticker,
+            "asymmetric_cap_shrink_zero",
+            "asymmetric-payoff cap shrank order to 0 contracts",
+        )
+
     # Deployment caps (daily + per-city).
     position_cents = sized.contracts * sized.price_cents
     deploy_decision = controls_mod.check_deployment_limits(
@@ -319,13 +426,68 @@ async def _decide_and_execute_inner(
         )
         if sized.contracts <= 0:
             return _reject(ticker, "deploy_cap_shrink_zero", "deploy cap shrink → 0 contracts")
+        position_cents = sized.contracts * sized.price_cents
+
+    # Track B (2026-05-01): re-check the per-ticker daily $ cap now that we
+    # know the post-shrink proposed cost. Same source of truth as the pre-
+    # sizing trade_filter pass; this is the authoritative gate.
+    proj_ticker_cents = ticker_deployed_cents + position_cents
+    final_filter = trade_filter_mod.check(
+        ticker=ticker,
+        city=_city_from_station(station),
+        side=side,
+        raw_edge=abs(combined.raw_edge),
+        market_price_yes=market_price_yes,
+        bankroll_cents=risk_state.current_balance_cents,
+        active_tickers=active_tickers,
+        city_date_brackets=bracket_map,
+        ticker_deployed_cents=ticker_deployed_cents,
+        proposed_cost_cents=position_cents,
+    )
+    if not final_filter.passed and final_filter.rejected_by == "max_cost_per_ticker":
+        logger.info(
+            "max_cost_per_ticker_block ticker={} already_cents={} "
+            "proposed_cents={} projected_cents={}",
+            ticker,
+            ticker_deployed_cents,
+            position_cents,
+            proj_ticker_cents,
+        )
+        return _reject(
+            ticker,
+            "max_cost_per_ticker",
+            final_filter.rejection_reason,
+        )
 
     # Cooldown — skip if we just placed on this ticker recently.
     if await asyncio.to_thread(context.redis.is_order_cooldown, ticker):
         return _reject(ticker, "order_cooldown", "order cooldown active")
 
+    # Defect A dedup gate: skip if we already have a resting order on this
+    # ticker. Authoritative state is the per-ticker `pending_orders:{ticker}`
+    # SET, written on successful place and torn down on full fill / by the
+    # periodic Kalshi-REST reconciler.
+    if await asyncio.to_thread(rsr.is_pending_order, context.redis, ticker):
+        return _reject(ticker, "already_resting", "pending order already on ticker")
+
     # --- DISPATCH ---
     kalshi_side = "yes" if side == "YES" else "no"
+
+    # Shadow-mode logging: when SHADOW_MODE+DRY_RUN are both true, emit a
+    # structured JSON line summarising the decision that would have been
+    # placed. Purely observational; the DRY_RUN gate inside place_order
+    # still short-circuits the real order.
+    _emit_shadow_decision(
+        ticker=ticker,
+        side=kalshi_side,
+        edge=float(combined.raw_edge),
+        p_model=float(settlement.p_yes),
+        mid_prob=float(mid_prob),
+        kelly_fraction=float(kelly_fraction),
+        contracts=int(sized.contracts),
+        price_cents=int(sized.price_cents),
+    )
+
     logger.info(
         "PLACE: {} {} {}x @ {}c conv={:.1f} kelly={:.3f} edge={:.3f}",
         ticker,
@@ -360,8 +522,75 @@ async def _decide_and_execute_inner(
         outcome="filled" if response.status in {"filled", "resting", "dry_run"} else "canceled",
     ).inc()
 
+    # Defect A: record the in-flight order so re-firings on this ticker are
+    # blocked until fill / cancel. Skip on dry-run (no real order_id).
+    # Use both `resting` and `executed` — Kalshi may immediately match a
+    # marketable maker order, in which case status is `executed` and the
+    # WS fill follow-up will clean us up.
+    if (
+        not response.is_dry_run
+        and response.order_id
+        and response.status in {"resting", "executed"}
+    ):
+        await asyncio.to_thread(
+            rsr.add_pending_order, context.redis, ticker, response.order_id
+        )
+
+    # Defect G: persist a place-time record to `trades_log` immediately so
+    # the audit trail covers orders that never fill (cancelled / expired)
+    # and so fee attribution has the original Kalshi response in hand.
+    try:
+        place_record = TradeRecord(
+            trade_id=response.order_id or f"local_{uuid.uuid4().hex[:12]}",
+            ticker=ticker,
+            station=station,
+            side="buy_yes" if side == "YES" else "buy_no",
+            action="open",
+            price_cents=sized.price_cents,
+            contracts=sized.contracts,
+            filled_at_utc=datetime.now(tz=UTC).isoformat(),
+            conviction=round(conviction.total_score),
+            edge_pct=float(combined.raw_edge),
+            signal_contributions=dict(combined.signal_breakdown),
+            dry_run=response.is_dry_run,
+        )
+        await asyncio.to_thread(context.redis.append_trade, place_record)
+    except Exception as exc:  # noqa: BLE001 — audit write must never block trading
+        logger.warning("decision_pipeline: place-time trades_log append failed: {}", exc)
+
+    # FIX-E (kb4_p1) decision_ctx: persist decision-time context indexed by
+    # order_id so the WS-fill handler can hydrate signal_contributions /
+    # conviction / edge_pct on the trade_history/*.jsonl record. Without this
+    # the live-IC alpha-miner pipeline cannot validate any signal post-hoc
+    # (every record was ending up with empty signal_contributions). 7-day TTL
+    # covers normal settle-out.
+    try:
+        ctx_key = f"decision_ctx:{place_record.trade_id}"
+        ctx_payload = {
+            "signal_contributions": dict(combined.signal_breakdown),
+            "conviction": int(round(conviction.total_score)),
+            "edge_pct": float(combined.raw_edge),
+            "dry_run": bool(response.is_dry_run),
+            "ticker": ticker,
+            "station": station,
+            "side": "buy_yes" if side == "YES" else "buy_no",
+            "placed_at_utc": datetime.now(tz=UTC).isoformat(),
+        }
+        await asyncio.to_thread(
+            context.redis.conn.setex,
+            ctx_key,
+            7 * 24 * 3600,  # 7-day TTL
+            json.dumps(ctx_payload),
+        )
+    except Exception as exc:  # noqa: BLE001 — best effort
+        logger.warning("decision_pipeline: decision_ctx setex failed: {}", exc)
+
+
     # Post-dispatch bookkeeping: cooldown, bracket bump, active tickers.
-    await asyncio.to_thread(context.redis.set_order_cooldown, ticker, 30)
+    # Cooldown lengthened from 30s -> 300s (Defect A): even with the
+    # pending-orders dedup gate, this is the belt-and-braces backup so we
+    # don't immediately re-arm on cancel.
+    await asyncio.to_thread(context.redis.set_order_cooldown, ticker, 300)
     await asyncio.to_thread(rsr.register_active_ticker, context.redis, ticker)
     if structure.target_date is not None:
         await asyncio.to_thread(
@@ -377,6 +606,10 @@ async def _decide_and_execute_inner(
         position_cents,
     )
     await asyncio.to_thread(rsr.bump_daily_deployed, context.redis, position_cents)
+    # Track B: per-ticker daily-deploy bump (mirrors city/daily counters).
+    await asyncio.to_thread(
+        rsr.bump_ticker_deployed, context.redis, ticker, position_cents
+    )
 
     record = TradeRecord(
         trade_id=response.order_id or f"local_{uuid.uuid4().hex[:12]}",
@@ -408,6 +641,182 @@ def _side_label(side: str, action: str) -> str:
     return "sell_yes" if side == "YES" else "sell_no"
 
 
+def _resolved_max_edge_abs() -> float:
+    """Read `Settings.MAX_EDGE_ABS`. Defensive default 0.20.
+
+    On any settings-read failure, return 0.20 so the guard behaves as the
+    intended tight default even under misconfiguration — never loosens.
+    """
+    try:
+        from kalshibot4.shared.config.settings import settings as _s
+
+        val = float(_s.MAX_EDGE_ABS)
+    except Exception:  # noqa: BLE001
+        return 0.20
+    if val <= 0:
+        return 0.20
+    return val
+
+
+def _shadow_mode_enabled() -> bool:
+    """Return True iff SHADOW_MODE=true AND DRY_RUN=true.
+
+    DRY_RUN overrides: when DRY_RUN=false the bot behaves normally and
+    does not emit SHADOW_DECISION lines (the real PLACE log covers it).
+    """
+    try:
+        from kalshibot4.shared.config.settings import settings as _s
+
+        return bool(_s.SHADOW_MODE) and bool(_s.DRY_RUN)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _asymmetric_cap_params() -> tuple[int, int]:
+    """Return (max_gain_threshold_cents, cap_notional_cents) from Settings.
+
+    Defensive: on any read failure fall back to the documented defaults
+    (10c threshold, 500c cap) so the guard still engages under misconfiguration.
+    """
+    try:
+        from kalshibot4.shared.config.settings import settings as _s
+
+        threshold = int(_s.ASYMMETRIC_PAYOFF_MAX_GAIN_THRESHOLD_CENTS)
+        cap = int(_s.ASYMMETRIC_PAYOFF_CAP_NOTIONAL_CENTS)
+    except Exception:  # noqa: BLE001
+        return 10, 500
+    if threshold < 0:
+        threshold = 0
+    if cap < 0:
+        cap = 0
+    return threshold, cap
+
+
+def _apply_asymmetric_payoff_cap(
+    sized: kelly_mod.SizedOrder,
+    *,
+    ticker: str,
+) -> kelly_mod.SizedOrder:
+    """Clamp notional for tiny-max-gain trades (per the 2026-04-21 MIA postmortem).
+
+    max_gain_per_contract, following the operator spec verbatim:
+      * NO-side buy  -> max_gain = (100 - price_paid_cents)
+          (e.g. 98c NO: max_gain = 2c, then max_loss = 98c — the bad asymmetry)
+      * YES-side buy -> max_gain = price_paid_cents
+          (e.g. 92c YES: max_gain = 92c — NOT flagged; 5c YES: max_gain = 5c — flagged)
+
+    The rule only catches the "huge loss, tiny win" direction. The mirror
+    asymmetry (tiny loss, huge win) is fine from a risk standpoint and is
+    intentionally NOT capped. Config constants:
+        Settings.ASYMMETRIC_PAYOFF_MAX_GAIN_THRESHOLD_CENTS (default 10)
+        Settings.ASYMMETRIC_PAYOFF_CAP_NOTIONAL_CENTS       (default 500)
+    """
+    threshold_cents, cap_cents = _asymmetric_cap_params()
+    if threshold_cents <= 0 or cap_cents < 0:
+        return sized
+
+    price_cents = int(sized.price_cents)
+    if price_cents <= 0 or price_cents >= 100:
+        return sized
+
+    side_u = str(sized.side).upper()
+    if side_u == "NO":
+        max_gain_per_contract_cents = 100 - price_cents
+    elif side_u == "YES":
+        max_gain_per_contract_cents = price_cents
+    else:
+        # Unknown side — be conservative and use min(price, 100-price)
+        # so either convention trips the cap if either would.
+        max_gain_per_contract_cents = min(price_cents, 100 - price_cents)
+    if max_gain_per_contract_cents >= threshold_cents:
+        return sized
+
+    original_notional_cents = int(sized.contracts) * price_cents
+    if original_notional_cents <= cap_cents:
+        return sized
+
+    capped_contracts = cap_cents // price_cents
+    capped_notional_cents = capped_contracts * price_cents
+
+    payload = {
+        "ts": datetime.now(tz=UTC).isoformat(),
+        "event": "asymmetric_payoff_cap_applied",
+        "market": ticker,
+        "side": sized.side,
+        "price_cents": price_cents,
+        "price_dollars": round(price_cents / 100.0, 4),
+        "max_gain_per_contract_cents": max_gain_per_contract_cents,
+        "threshold_cents": threshold_cents,
+        "original_contracts": int(sized.contracts),
+        "original_notional_cents": original_notional_cents,
+        "capped_contracts": int(capped_contracts),
+        "capped_notional_cents": int(capped_notional_cents),
+        "cap_notional_cents": cap_cents,
+    }
+    logger.warning(json.dumps(payload, separators=(",", ":")))
+    try:
+        metrics.TRADING_ASYMMETRIC_CAP_APPLIED_TOTAL.labels(side=sized.side).inc()
+    except Exception:  # noqa: BLE001 — metrics must never break trading
+        pass
+
+    sized.contracts = int(capped_contracts)
+    # Annotate the risk_controls_applied list so downstream logs/records
+    # carry evidence the cap fired on this order.
+    try:
+        sized.risk_controls_applied = list(sized.risk_controls_applied) + [
+            f"asymmetric_payoff_cap:{original_notional_cents}->{capped_notional_cents}"
+        ]
+    except Exception:  # noqa: BLE001
+        pass
+    return sized
+
+
+def _emit_shadow_decision(
+    *,
+    ticker: str,
+    side: str,
+    edge: float,
+    p_model: float,
+    mid_prob: float,
+    kelly_fraction: float,
+    contracts: int,
+    price_cents: int,
+) -> None:
+    """Emit a SHADOW_DECISION JSON log line (only when SHADOW_MODE+DRY_RUN)."""
+    if not _shadow_mode_enabled():
+        return
+    payload = {
+        "ts": datetime.now(tz=UTC).isoformat(),
+        "event": "SHADOW_DECISION",
+        "ticker": ticker,
+        "side": side,
+        "edge": round(edge, 6),
+        "p_model": round(p_model, 6),
+        "mid_prob": round(mid_prob, 6),
+        "kelly_fraction": round(kelly_fraction, 6),
+        "intended_n_contracts": contracts,
+        "intended_cost_cents": contracts * price_cents,
+        "would_place": True,
+        "skip_reasons": [],
+    }
+    logger.info(json.dumps(payload, separators=(",", ":")))
+
+
+def _resolved_hours_before_close() -> int:
+    """Read `Settings.HOURS_BEFORE_CLOSE`. `0` disables the filter.
+
+    Defensive: on any settings-read failure, return 0 (no filter) so the
+    pipeline behaves exactly as pre-Finding-C — we never add risk via a
+    misconfigured env read.
+    """
+    try:
+        from kalshibot4.shared.config.settings import settings as _s
+
+        return max(0, int(_s.HOURS_BEFORE_CLOSE or 0))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _city_from_station(station: str) -> str:
     """Collapse station → short city key used by conviction/controls."""
     return {
@@ -435,16 +844,111 @@ def _compute_combined_edge(
     orderbook: Orderbook,
     forecast: CalibratedForecast,
     context: DecisionContext,
+    *,
+    target: str = "max",
+    target_date: object | None = None,
+    metar_obs: list | None = None,
+    forecast_timestamp: object | None = None,
 ) -> CombinedEdge:
+    # Pull per-model forecast fields (NBM + GFS/ECMWF) from Redis. Misses
+    # yield `None`; consuming signals treat `None` as 0.0 edge.
+    nbm_mean = nbm_std = gfs_mean = ecmwf_mean = None
+    if target_date is not None:
+        valid_date_iso = (
+            target_date.isoformat() if hasattr(target_date, "isoformat")
+            else str(target_date)
+        )
+        try:
+            nbm_mean = context.redis.get_nbm_forecast_mean(
+                station, valid_date_iso, target
+            )
+            nbm_std = context.redis.get_nbm_forecast_std(
+                station, valid_date_iso, target
+            )
+            gfs_mean = context.redis.get_gfs_forecast_mean(
+                station, valid_date_iso, target
+            )
+            ecmwf_mean = context.redis.get_ecmwf_forecast_mean(
+                station, valid_date_iso, target
+            )
+        except Exception as exc:
+            # Never block trading on a Redis read failure for these
+            # advisory fields — log and continue with None.
+            logger.warning("per-model Redis read failed for %s: %s", station, exc)
     inputs = SignalInputs(
         station=station,
         market_ticker=ticker,
         market_price_yes=market_price_yes,
         calibrated_forecast=forecast,
         orderbook=orderbook,
+        metar_obs=metar_obs,
+        forecast_timestamp=forecast_timestamp,
+        nbm_forecast_mean=nbm_mean,
+        nbm_forecast_std=nbm_std,
+        gfs_forecast_mean=gfs_mean,
+        ecmwf_forecast_mean=ecmwf_mean,
         context=context.signal_context,
     )
+    _log_signal_inputs_debug(inputs)
     return context.registry.compute_combined_edge(inputs)
+
+
+def _safe_get_metar(rc: RedisClient, station: str) -> list | None:
+    """Pull METAR history from Redis; return None on any failure so signals skip gracefully."""
+    try:
+        obs = rc.get_metar(station)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("metar fetch failed for {}: {}", station, exc)
+        return None
+    return obs or None
+
+
+def _forecast_fingerprint(
+    forecast: CalibratedForecast | None,
+) -> tuple[str, float] | None:
+    """Stable identity token for a forecast publish.
+
+    Used by `stale_market_detector` to decide whether the calibrated forecast
+    has been refreshed since the last tick. Combines the target `valid_date`
+    (rolls over once per day) with a rounded `mu_cal` (changes whenever Agent 1
+    re-calibrates). Signals treat this as an opaque hashable token — any
+    change vs. the prior value is interpreted as 'new forecast available'.
+    """
+    if forecast is None:
+        return None
+    vd = getattr(forecast, "valid_date", "") or ""
+    mu = float(getattr(forecast, "mu_cal", 0.0) or 0.0)
+    return (vd, round(mu, 2))
+
+
+def _log_signal_inputs_debug(inputs: SignalInputs) -> None:
+    """Log non-None-ness of each SignalInputs field when SIGNAL_INPUTS_DEBUG=true.
+
+    Gated behind an env flag so it's zero-cost in normal production. Enable
+    via `SIGNAL_INPUTS_DEBUG=true` to see a one-liner per decision showing
+    which input fields are populated. This helps confirm each of the 9
+    alpha signals is receiving the data it needs at decision time.
+    """
+    if os.getenv("SIGNAL_INPUTS_DEBUG", "").lower() not in {"1", "true", "yes"}:
+        return
+    logger.info(
+        "SIGNAL_INPUTS station={} ticker={} mpy={:.3f} cf={} metar_n={} "
+        "orderbook={} fc_ts={} nbm_mean={} gfs_mean={} ecmwf_mean={} "
+        "grand_pdf={} nws_fc={} ctx_keys={}",
+        inputs.station,
+        inputs.market_ticker,
+        inputs.market_price_yes,
+        inputs.calibrated_forecast is not None,
+        len(inputs.metar_obs) if inputs.metar_obs else 0,
+        inputs.orderbook is not None,
+        inputs.forecast_timestamp,
+        inputs.nbm_forecast_mean,
+        inputs.gfs_forecast_mean,
+        inputs.ecmwf_forecast_mean,
+        inputs.grand_ensemble_pdf is not None,
+        inputs.nws_forecast is not None,
+        sorted(inputs.context.keys()) if inputs.context else [],
+    )
 
 
 def _load_bracket_map(

@@ -19,9 +19,6 @@ from __future__ import annotations
 
 EMOS_PARAMS_PREFIX = "emos_params/"
 EMOS_PARAMS_V2_PREFIX = "emos_params_v2/"
-EMOS_PARAMS_V2_HISTORY_PREFIX = "emos_params_v2_history/"
-COEFS_V2_WEEKLY_60D_PREFIX = "coefs/v2/weekly_60d/"
-EMOS_COEF_HISTORY_DAILY_PREFIX = "emos_coef_history_daily/"
 ALPHA_STORE_PREFIX = "alpha_store/"
 REPORTS_PREFIX = "reports/"
 RISK_STATE_PREFIX = "risk_state/"
@@ -38,47 +35,6 @@ def emos_params(station: str, target: str) -> str:
 
 def emos_params_v2(station: str, target: str) -> str:
     return f"{EMOS_PARAMS_V2_PREFIX}{station}/{target}.json"
-
-
-def emos_params_v2_history(station: str, target: str, fitted_ts: str) -> str:
-    """Return the S3 key for an archived v2 coef snapshot.
-
-    ``fitted_ts`` is an ISO-ish timestamp string (any suffix the caller
-    chooses, e.g. ``20260504T031500Z``) used as the suffix so listings
-    sort lexicographically by fit time. Phase C's aggregate rollback
-    archives the *prior* live blob to this prefix before overwriting,
-    and reads back the most recent snapshot to revert.
-    """
-    return f"{EMOS_PARAMS_V2_HISTORY_PREFIX}{station}/{target}/{fitted_ts}.json"
-
-
-def emos_params_v2_history_prefix(station: str, target: str) -> str:
-    return f"{EMOS_PARAMS_V2_HISTORY_PREFIX}{station}/{target}/"
-def coefs_v2_weekly_60d(station: str, target: str, week_id: str) -> str:
-    """Return the S3 key for a Phase-C weekly 60-day deep-refit coef set.
-
-    Layout: ``coefs/v2/weekly_60d/{station}/{target}/{week_id}.json``.
-    ``week_id`` is an ISO week tag (e.g. ``2026-W18``) — one fit per
-    (station, target, week). Lives on a separate prefix from the live
-    ``emos_params_v2/`` so weekly research fits don't perturb the
-    hourly-cadence trading pipeline. Promotion is manual.
-    """
-    return f"{COEFS_V2_WEEKLY_60D_PREFIX}{station}/{target}/{week_id}.json"
-
-
-def emos_coef_history_daily(station: str, target: str, date: str) -> str:
-    """Return the S3 key for one daily snapshot of EMOS v2 coefficients.
-
-    Produced by the coef drift detector at the start of each nightly run
-    so the next 30-day rolling window has data. Layout:
-    ``emos_coef_history_daily/{station}/{target}/{YYYY-MM-DD}.json``.
-    """
-    return f"{EMOS_COEF_HISTORY_DAILY_PREFIX}{station}/{target}/{date}.json"
-
-
-def emos_coef_history_daily_prefix(station: str, target: str) -> str:
-    return f"{EMOS_COEF_HISTORY_DAILY_PREFIX}{station}/{target}/"
-
 
 
 def alpha_report(date: str) -> str:

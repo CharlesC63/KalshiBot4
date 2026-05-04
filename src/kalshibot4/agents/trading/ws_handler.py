@@ -74,6 +74,30 @@ class WSHandler:
         self._pending: dict[str, asyncio.Task[None]] = {}
         self._inflight: set[asyncio.Task[TradeRecord | None]] = set()
         self._closed = False
+        # Defect E: WS client back-reference is set after construction (the
+        # WS client takes our callbacks as constructor args, so we have a
+        # cycle). `attach_ws_client(...)` is called from main.py after the
+        # KalshiWSClient is built. `mark_lookup` consults this to read
+        # mid-prices out of the live orderbook cache.
+        self._ws_client = None
+
+    def attach_ws_client(self, ws_client) -> None:
+        """Defect E: late-bind the WS client so `mark_lookup` can resolve."""
+        self._ws_client = ws_client
+
+    def mark_lookup(self, ticker: str, side: str = "yes") -> int | None:
+        """Defect E: bridge into `KalshiWSClient.get_mid_cents` for equity calc.
+
+        Returns None if the WS client isn't attached yet or the ticker has
+        no live orderbook — callers fall through to `avg_price_cents`.
+        """
+        if self._ws_client is None:
+            return None
+        try:
+            return self._ws_client.get_mid_cents(ticker, side)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("mark_lookup failed for {} {}: {}", ticker, side, exc)
+            return None
 
     @property
     def context(self) -> DecisionContext:
@@ -170,6 +194,45 @@ class WSHandler:
             record.trade_id,
         )
 
+        # Defect A: drop the order from `pending_orders:{ticker}` on full
+        # fill so the decision pipeline can re-arm. Kalshi's fill payload
+        # carries `remaining_count_fp` (string decimal) post-migration; a
+        # value of 0 means the order is fully matched. We never call
+        # remove on a partial fill — the rest is still resting.
+        try:
+            remaining_raw = (
+                data.get("remaining_count_fp")
+                if data.get("remaining_count_fp") is not None
+                else data.get("remaining_count", 0)
+            )
+            remaining_after = int(float(remaining_raw or 0))
+        except (TypeError, ValueError):
+            remaining_after = 0
+        order_id = str(data.get("order_id") or "")
+        if remaining_after <= 0 and record.ticker and order_id:
+            try:
+                await asyncio.to_thread(
+                    rsr.remove_pending_order, self._redis, record.ticker, order_id
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "on_fill: remove_pending_order failed for {} {}: {}",
+                    record.ticker, order_id, exc,
+                )
+
+        # Defect C: fast-path bankroll-only reconcile. The full reconcile
+        # loop runs every RECONCILE_INTERVAL_SEC (default 300s) which can
+        # leave bankroll stale between fills. We pull `get_balance()` and
+        # overwrite the cached value via `set_bankroll`. We deliberately
+        # do NOT pull positions on this path — that's the slow loop's job.
+        try:
+            from kalshibot4.shared.kalshi import client as _kclient
+            balance_dollars = await asyncio.to_thread(_kclient.get_balance)
+            balance_cents = int(round(float(balance_dollars) * 100))
+            await asyncio.to_thread(rsr.set_bankroll, self._redis, balance_cents)
+        except Exception as exc:  # noqa: BLE001 — fast-path failure is non-fatal
+            logger.warning("on_fill: fast-path bankroll refresh failed: {}", exc)
+
     def _build_trade_record(self, data: dict) -> TradeRecord:
         """Translate a Kalshi fill message into a `TradeRecord`."""
         ticker = data.get("market_ticker", data.get("ticker", ""))
@@ -204,8 +267,39 @@ class WSHandler:
         filled_at = data.get("created_time") or datetime.now(tz=UTC).isoformat()
 
         realized = data.get("realized_pnl_cents")
+
+        # FIX-E (kb4_p1) hydrate: attach decision-time signal_contributions and
+        # apply settings.DRY_RUN so the trade_history archive feeds the
+        # alpha-miner's live-IC computation. Falls back gracefully if the
+        # decision_ctx side-store is missing (cancelled-then-replaced order,
+        # broker-initiated fill, etc.).
+        trade_id = str(data.get("trade_id") or data.get("order_id") or "")
+        sig_contribs: dict[str, float] = {}
+        ctx_conviction = int(data.get("conviction", 0))
+        ctx_edge = float(data.get("edge_pct", 0.0))
+        try:
+            from kalshibot4.shared.config import settings  # local import: avoid circulars on hot path
+            import json as _json
+            if trade_id and self._redis is not None:
+                raw = self._redis.conn.get(f"decision_ctx:{trade_id}")
+                if raw:
+                    ctx = _json.loads(raw)
+                    sig_contribs = {
+                        k: float(v)
+                        for k, v in (ctx.get("signal_contributions") or {}).items()
+                    }
+                    if not data.get("conviction"):
+                        ctx_conviction = int(ctx.get("conviction") or 0)
+                    if not data.get("edge_pct"):
+                        ctx_edge = float(ctx.get("edge_pct") or 0.0)
+            dry_run = bool(getattr(settings, "DRY_RUN", True))
+        except Exception as _exc:
+            logger.warning("ws_handler: decision_ctx hydrate failed for {}: {}", trade_id, _exc)
+            from kalshibot4.shared.config import settings as _s2  # last-resort
+            dry_run = bool(getattr(_s2, "DRY_RUN", True))
+
         return TradeRecord(
-            trade_id=str(data.get("trade_id") or data.get("order_id") or ""),
+            trade_id=trade_id,
             ticker=ticker,
             station=station,
             side=side,  # type: ignore[arg-type]
@@ -213,9 +307,26 @@ class WSHandler:
             price_cents=price_cents,
             contracts=contracts,
             filled_at_utc=str(filled_at),
-            conviction=int(data.get("conviction", 0)),
-            edge_pct=float(data.get("edge_pct", 0.0)),
+            conviction=ctx_conviction,
+            edge_pct=ctx_edge,
+            signal_contributions=sig_contribs,
+            dry_run=dry_run,
             realized_pnl_cents=int(realized) if realized is not None else None,
+            # NB(FIX-E): settlement_outcome remains "pending" here; it must
+            # be advanced by a separate post-settle watcher.
+            #
+            # TODO(KB4-PNF-301): implement a post_settle watcher that joins
+            # /portfolio/settlements -> trade_history records and PUTs an
+            # updated jsonl with settlement_outcome ∈ {win, loss, push}
+            # plus realized_pnl_cents. Sketch:
+            #   1. EventBridge cron 06:30 UTC after CLI close
+            #   2. List trade_history/*.jsonl files for last 7 days
+            #   3. For each pending record, query
+            #        kalshi.client.get_settlements(market_ticker=ticker)
+            #      and resolve based on yes_price ∈ {0,100} per side.
+            #   4. Re-emit the jsonl to S3 (overwrite-safe via _put_bytes).
+            # Effort: ~1 day; depends on idempotent jsonl re-write helper
+            # in s3.client.append_trade_record.
         )
 
     async def shutdown(self) -> None:

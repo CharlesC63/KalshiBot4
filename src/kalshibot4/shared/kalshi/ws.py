@@ -150,12 +150,129 @@ class KalshiWSClient:
                     "market_ticker": ticker,
                 },
             }
-            # Store for reconnect restore
-            self._subscriptions.append(sub_cmd)
-
-            if self._ws:
+            # Defect F: only persist the subscription in `_subscriptions`
+            # AFTER the wire send succeeds. The previous order (append
+            # first, send second) would silently grow the restore-list
+            # while the socket was None / send raised, putting `connected`
+            # out of sync with what Kalshi actually saw. The local set is
+            # authoritative — keep it consistent with the wire.
+            if not self._ws:
+                logger.warning(
+                    f"subscribe: ws not connected, dropping sub for {ticker}"
+                )
+                continue
+            try:
                 await self._ws.send(json.dumps(sub_cmd))
-                logger.debug(f"Subscribed to {channels} for {ticker}")
+            except Exception as e:
+                logger.error(f"Failed to send subscribe for {ticker}: {e}")
+                continue
+            # FIX-R9 (kb4_round2): WS unsubscribe sids payload.
+            # Initialise `sids` to []; populated as Kalshi echoes one
+            # `subscribed` per channel with each channel's sid.
+            sub_cmd.setdefault("sids", [])
+            self._subscriptions.append(sub_cmd)
+            logger.debug(f"Subscribed to {channels} for {ticker}")
+
+    async def unsubscribe(self, tickers: list[str]) -> None:
+        """Unsubscribe from the given tickers and drop them from the restore set.
+
+        FIX-R9 (kb4_round2): WS unsubscribe sids payload.
+        Kalshi v2 expects `sids: [int, ...]` (subscription IDs from the
+        `subscribed` event), NOT `market_ticker`. We accumulate sids
+        per persisted subscription record (one per channel) and send
+        them all in a single unsubscribe command.
+
+        Tickers whose `sids` are still empty (race / pre-fix subs) are
+        scrubbed locally only — their server-side subs idle out cheaply
+        instead of being noisily rejected.
+
+        Idempotent: tickers we aren't subscribed to are silently skipped.
+        """
+        if not tickers:
+            return
+
+        wanted = set(tickers)
+        matching: list[dict] = [
+            s for s in self._subscriptions
+            if s.get("params", {}).get("market_ticker") in wanted
+        ]
+        if not matching:
+            logger.debug(f"unsubscribe: no matching subscriptions for {sorted(wanted)}")
+            return
+
+        all_sids: list[int] = []
+        ticker_no_sid: list[str] = []
+        ticker_with_sid: list[str] = []
+        for sub in matching:
+            sids = [x for x in sub.get("sids", []) if isinstance(x, int)]
+            t = sub.get("params", {}).get("market_ticker", "")
+            if sids:
+                all_sids.extend(sids)
+                if t:
+                    ticker_with_sid.append(t)
+            elif t:
+                ticker_no_sid.append(t)
+
+        # Dedup sids while preserving order.
+        seen: set[int] = set()
+        sids_out: list[int] = []
+        for x in all_sids:
+            if x not in seen:
+                seen.add(x)
+                sids_out.append(x)
+
+        sent_ok = False
+        if sids_out:
+            unsub_cmd = {
+                "id": self._next_msg_id(),
+                "cmd": "unsubscribe",
+                "params": {"sids": sids_out},
+            }
+            if not self._ws:
+                logger.warning(
+                    f"unsubscribe: ws not connected, dropping wire send "
+                    f"for sids={sids_out}"
+                )
+            else:
+                try:
+                    await self._ws.send(json.dumps(unsub_cmd))
+                    sent_ok = True
+                    logger.debug(
+                        f"Unsubscribed via sids={sids_out} ({len(ticker_with_sid)} tickers)"
+                    )
+                except Exception as e:
+                    logger.error(
+                        f"Failed to send unsubscribe for sids={sids_out}: {e}"
+                    )
+
+        if ticker_no_sid:
+            logger.warning(
+                "unsubscribe: {} subs lack sid (likely pre-FIX-R9 or "
+                "subscribed echo not yet arrived); dropping locally only: {}",
+                len(ticker_no_sid), sorted(set(ticker_no_sid)),
+            )
+
+        # Drop matched tickers from the restore list IFF we sent the wire OR
+        # we never had sids (no harm, no wire send).
+        removable: set[str] = set(ticker_no_sid)
+        if sent_ok:
+            removable.update(ticker_with_sid)
+        if removable:
+            self._subscriptions = [
+                s for s in self._subscriptions
+                if s.get("params", {}).get("market_ticker") not in removable
+            ]
+            logger.info(
+                f"Unsubscribed from {len(removable)} tickers (sids-aware)"
+            )
+
+    def subscribed_tickers(self) -> set[str]:
+        """Return the set of tickers currently in `self._subscriptions`."""
+        return {
+            s.get("params", {}).get("market_ticker", "")
+            for s in self._subscriptions
+            if s.get("params", {}).get("market_ticker")
+        }
 
     async def _restore_subscriptions(self) -> None:
         """Restore all subscriptions after a reconnect."""
@@ -245,7 +362,28 @@ class KalshiWSClient:
         elif msg_type == "error":
             logger.error(f"WebSocket error message: {data}")
         elif msg_type == "subscribed":
-            logger.debug(f"Subscription confirmed: {data}")
+            # FIX-R9 (kb4_round2): WS unsubscribe sids payload.
+            # Kalshi v2 echoes:
+            #   {"type":"subscribed","id":<cmd_id>,"msg":{"channel":...,"sid":<int>}}
+            # One echo PER (cmd_id, channel) — accumulate sids per sub.
+            cmd_id = msg.get("id")
+            inner = msg.get("msg", {}) or {}
+            sid_value = inner.get("sid") if isinstance(inner, dict) else None
+            channel = inner.get("channel") if isinstance(inner, dict) else None
+            try:
+                sid_int = int(sid_value) if sid_value is not None else None
+            except (TypeError, ValueError):
+                sid_int = None
+            if sid_int is not None and isinstance(cmd_id, int):
+                # Attach to every persisted sub whose request id matches.
+                for s in self._subscriptions:
+                    if s.get("id") == cmd_id:
+                        sids = s.setdefault("sids", [])
+                        if sid_int not in sids:
+                            sids.append(sid_int)
+            logger.debug(
+                f"Subscription confirmed: cmd_id={cmd_id} channel={channel} sid={sid_int}"
+            )
 
     async def _handle_orderbook(self, msg_type: str, data: dict) -> None:
         """Handle orderbook snapshot or delta update.
@@ -380,6 +518,32 @@ class KalshiWSClient:
     def get_orderbook(self, ticker: str) -> Orderbook | None:
         """Get the latest local orderbook for a ticker."""
         return self._orderbooks.get(ticker)
+
+    def get_mid_cents(self, ticker: str, side: str = "yes") -> int | None:
+        """Mid-price (cents) of the local orderbook for `ticker`, or None.
+
+        Defect E: feeds `compute_equity_cents` mark-to-market path so the
+        reconcile / rebuild_live_risk_state callers don't fall back to
+        `avg_price_cents`. Returns None when either side of the book is
+        empty (no quote yet, or one side has been wiped). `side` selects
+        the perspective: "yes" returns mid of yes_bids/yes_asks, "no"
+        returns 100 − mid_yes (Kalshi's complementary YES/NO contract).
+        """
+        ob = self._orderbooks.get(ticker)
+        if ob is None:
+            return None
+        # `yes_bids` / `yes_asks` are sorted lists of [price_cents, size].
+        best_bid = ob.yes_bids[0][0] if ob.yes_bids else None
+        best_ask = ob.yes_asks[0][0] if ob.yes_asks else None
+        if best_bid is None or best_ask is None:
+            return None
+        try:
+            mid_yes = int(round((int(best_bid) + int(best_ask)) / 2))
+        except (TypeError, ValueError):
+            return None
+        if side.lower() == "no":
+            return max(0, 100 - mid_yes)
+        return mid_yes
 
     def _next_msg_id(self) -> int:
         """Generate a unique message ID for WebSocket commands."""

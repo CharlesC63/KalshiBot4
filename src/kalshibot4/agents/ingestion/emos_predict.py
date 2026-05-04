@@ -23,9 +23,11 @@ Redis/S3 are sync — we offload via `asyncio.to_thread`.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from datetime import date as _date
 
+import numpy as np
 from loguru import logger
 
 from kalshibot4.shared.calibration.emos import predict
@@ -44,6 +46,158 @@ from kalshibot4.shared.redis.client import RedisClient
 from kalshibot4.shared.s3.client import S3Client
 
 from .ensemble_fetcher import EnsembleKey
+
+
+def _build_feature_data(
+    rc: RedisClient,
+    station: str,
+    valid_date: str,
+    target: str,
+) -> dict | None:
+    """Fetch Stage 2 / Stage 3 microclimate covariates for (station, date, target).
+
+    Wiring contract: returns a dict mapping Open-Meteo variable name →
+    ``numpy.ndarray`` of shape (1,) with the scalar forecast value for this
+    (station, valid_date, target). Keys are drawn from the per-station
+    ``FEATURES`` list in :mod:`kalshibot4.shared.calibration.v2.features`.
+
+    Current state: **no producer is wired yet** — the ensemble-api fetch in
+    :mod:`kalshibot4.shared.ingestion.ensemble` only pulls surface 2m
+    temperature members, not pressure-level or derived variables. Until a
+    separate atmospheric fetcher is added (see ``emos_pipeline_audit.md``
+    §5.1), this helper returns ``None``.
+
+    :func:`predict_v2` is null-safe on this argument: when ``None`` it
+    gracefully falls back to the seasonal branch. Passing None here is
+    therefore equivalent to the pre-Track-G behaviour.
+
+    Track J: now reads from Redis key
+    ``feature_data:{station}:{valid_date}:{target}`` produced by the
+    atmospheric fetcher (``kalshibot4.agents.ingestion.atmo_fetcher``).
+    Returns ``None`` on miss / malformed / empty — the caller (predict_v2)
+    is null-safe and will fall back to Stage 1 seasonal.
+    """
+    key = f"feature_data:{station}:{valid_date}:{target}"
+    try:
+        raw = rc.conn.get(key)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug(f"Redis get({key}) failed: {exc}")
+        return None
+    if not raw:
+        return None
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(payload, dict) or not payload:
+        return None
+    try:
+        out = {k: np.array([float(v)]) for k, v in payload.items()}
+    except (TypeError, ValueError):
+        return None
+    logger.debug(
+        f"EMOS predict {station}/{target}@{valid_date}: feature_data hit "
+        f"({len(out)} vars)"
+    )
+    return out
+
+
+def _build_metar_state(
+    rc: RedisClient,
+    station: str,
+) -> dict | None:
+    """Build an atmospheric-state snapshot for Stage 3 regime classification.
+
+    Wiring contract: returns a flat ``dict[str, float]`` with the fields
+    consumed by :func:`regimes.detect_regime` for the given station:
+
+    - KDEN: ``wind_direction_700hpa``, ``wind_speed_700hpa``.
+    - KLAX: ``relative_humidity_850hpa``, ``wind_direction_850hpa``,
+            ``relative_humidity_2m``, ``wind_speed_850hpa``.
+    - KMDW: ``wind_direction_925hpa``, ``wind_speed_925hpa``,
+            ``temperature_2m``, ``soil_temperature_0cm``, ``hour_utc``.
+
+    All three stations require pressure-level variables that the current
+    Redis ``metar:{station}`` list does not carry (it only holds surface
+    METAR obs: temp / dewpoint / wind / visibility). The atmospheric fetch
+    required to populate these is the same one needed by
+    :func:`_build_feature_data` — see the audit §5.1 follow-up.
+
+    Track J: now reads from Redis key ``metar_state:{station}`` produced
+    by the atmospheric fetcher (``atmo_fetcher``). Returns ``None`` on
+    miss / malformed / empty — the caller (predict_v2) is null-safe and
+    will fall back to the seasonal / microclimate path without attempting
+    regime dispatch.
+    """
+    key = f"metar_state:{station}"
+    try:
+        raw = rc.conn.get(key)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug(f"Redis get({key}) failed: {exc}")
+        return None
+    if not raw:
+        return None
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(payload, dict) or not payload:
+        return None
+    try:
+        out = {k: float(v) for k, v in payload.items()}
+    except (TypeError, ValueError):
+        return None
+    logger.debug(
+        f"EMOS predict {station}: metar_state hit ({len(out)} vars)"
+    )
+    return out
+
+
+def _hydrate_regime_params(
+    params: EMOSParamsV2,
+) -> dict[str, EMOSParamsV2] | None:
+    """Convert the JSON-dict ``_regime_params`` field into live EMOSParamsV2.
+
+    Stage 3 JSON blobs carry ``_regime_params`` as a mapping from regime
+    label (plus the ``"_pooled"`` sentinel) to a nested EMOSParamsV2 JSON
+    dict. ``predict_per_regime`` expects ``dict[str, EMOSParamsV2]`` so we
+    inflate each sub-dict here, silently dropping malformed entries.
+
+    Returns ``None`` when:
+      * the top-level ``_regime_params`` is missing / empty, or
+      * no ``"_pooled"`` sentinel can be resolved after filtering.
+
+    ``predict_v2`` treats the ``None`` return as "no Stage 3 dispatch" and
+    drops to the seasonal / microclimate path using the pooled ``params``.
+    """
+    raw = getattr(params, "_regime_params", None)
+    if not raw or not isinstance(raw, dict):
+        return None
+    out: dict[str, EMOSParamsV2] = {}
+    for regime, blob in raw.items():
+        if not isinstance(blob, dict):
+            continue
+        try:
+            out[regime] = EMOSParamsV2(
+                **{
+                    k: v
+                    for k, v in blob.items()
+                    if k in EMOSParamsV2.__dataclass_fields__
+                }
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning(
+                f"Failed to hydrate regime '{regime}' for "
+                f"{params.station}/{params.target}: {exc}"
+            )
+            continue
+    if "_pooled" not in out:
+        return None
+    logger.debug(
+        f"EMOS predict {params.station}/{params.target}: "
+        f"Stage 3 params_by_regime hydrated ({len(out)} regimes)"
+    )
+    return out
 
 
 def _load_params_v2(
@@ -149,11 +303,25 @@ def _predict_one(
     params_v2 = _load_params_v2(rc, s3, key.station, key.target)
     if params_v2 is not None:
         logger.debug(f"EMOS predict {key.station}/{key.target}: using v2 params")
+        # Track G/J: wire Stage 2 / Stage 3 covariates through the dispatcher.
+        # When the atmospheric fetcher (``atmo_fetcher``) has written the
+        # per-station feature_data / metar_state keys, predict_v2 will route
+        # through the microclimate (Stage 2) or per-regime (Stage 3) branch.
+        # When keys are missing the helpers return None and the dispatcher
+        # falls back cleanly to Stage 1 seasonal.
+        feature_data = _build_feature_data(
+            rc, key.station, key.valid_date, key.target
+        )
+        metar_state = _build_metar_state(rc, key.station)
+        params_by_regime = _hydrate_regime_params(params_v2)
         forecast = predict_v2(
             ensemble_mean=percentiles.mean,
             ensemble_std=percentiles.std,
             doy=_doy_from_valid_date(key.valid_date),
             params=params_v2,
+            feature_data=feature_data,
+            metar_state=metar_state,
+            params_by_regime=params_by_regime,
         )
     else:
         params = _load_params(rc, s3, key.station, key.target)
