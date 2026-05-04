@@ -14,12 +14,19 @@ only module that touches Redis/S3.
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime
 
 from loguru import logger
 from scipy.stats import spearmanr  # type: ignore[import-not-found]
 
 from kalshibot4.shared.models import AlphaWeightRecord, TradeRecord
+
+# Phase C4 feature flag: when set, `compute_all_ics` returns the
+# 50/50 blend of PnL-weighted and ML-predicted IC instead of the flat
+# Spearman. Off by default — operators promote per-environment after
+# inspecting the side-by-side comparison in the alpha miner report.
+USE_ML_BLENDED_IC = os.environ.get("KB4_USE_ML_BLENDED_IC", "0") == "1"
 
 # Minimum sample size before we trust an IC estimate. KB3 used 30 across a
 # full fold; here we score against logged contributions directly so the
@@ -94,7 +101,27 @@ def compute_all_ics(
     trades: list[TradeRecord],
     signal_ids: list[str],
 ) -> dict[str, float]:
-    """Compute IC for every signal id against the same trade pool."""
+    """Compute IC for every signal id against the same trade pool.
+
+    When ``KB4_USE_ML_BLENDED_IC=1``, returns the blended (PnL-weighted +
+    ML-predicted) IC from :mod:`pnl_weighted_ic` so the trading bot
+    decision logic stays untouched but consumes a richer scalar.
+    Otherwise returns the classical Spearman IC.
+    """
+    if USE_ML_BLENDED_IC:
+        # Imported lazily to avoid sklearn import on the classical path.
+        from kalshibot4.agents.alpha_miner.pnl_weighted_ic import (
+            compute_all_ics_blended,
+        )
+        results = compute_all_ics_blended(trades, signal_ids)
+        for sid, r in results.items():
+            logger.info(
+                f"  IC[{sid}] classical={r.classical_ic:+.4f} "
+                f"pnl={r.pnl_weighted_ic:+.4f} "
+                f"ml={f'{r.ml_predicted_ic:+.4f}' if r.ml_predicted_ic is not None else 'n/a'} "
+                f"blended={r.blended_ic:+.4f} (n_train={r.n_training_days})"
+            )
+        return {sid: r.blended_ic for sid, r in results.items()}
     return {sid: compute_signal_ic(sid, trades) for sid in signal_ids}
 
 
