@@ -291,3 +291,26 @@ module "decay_monitor" {
     PROMETHEUS_PUSHGATEWAY = local.pushgateway_url
   }
 }
+
+# ---------- Auto-response dispatcher (Phase D.5) -------------------------
+# Subscribes to kb4-alerts SNS and runs alarm-specific recovery actions.
+# Off by default — flip enable_auto_response=true in staging.tfvars to apply.
+# See infra/lambdas/auto_response/README.md for the handler matrix and
+# the explicit honest gaps (Redis OOM → expand: not feasible since Redis
+# is external Redis Cloud, not ElastiCache).
+
+data "aws_caller_identity" "auto_response" {}
+
+module "auto_response" {
+  source = "./modules/auto_response"
+  count  = var.enable_auto_response ? 1 : 0
+
+  aws_region               = var.aws_region
+  account_id               = data.aws_caller_identity.auto_response.account_id
+  trading_instance_id      = var.trading_instance_id
+  ingestion_instance_id    = var.ingestion_instance_id
+  alerts_topic_arn         = var.alerts_sns_topic_arn
+  lambda_dlq_url           = var.lambda_dlq_url
+  slack_webhook_secret_id  = "${local.name_prefix}/slack_webhook"
+  slack_webhook_secret_arn = module.secrets.secret_arns["slack_webhook"]
+}
