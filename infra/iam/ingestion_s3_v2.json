@@ -1,0 +1,48 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadEMOSParams",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:aws:s3:::kalshibot4-staging/emos_params_v2/*",
+        "arn:aws:s3:::kalshibot4-staging/emos_params/*"
+      ]
+    },
+    {
+      "Sid": "ReadTrainingSamplesForTailCal",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::kalshibot4-staging/training_samples/*"
+    },
+    {
+      "Sid": "WriteTrainingSamples",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::kalshibot4-staging/training_samples/*"
+    },
+    {
+      "Sid": "WriteDeployArtifactsForTailCalCache",
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject"],
+      "Resource": "arn:aws:s3:::kalshibot4-staging/deploys/tail_cal_residual_stats.json"
+    },
+    {
+      "Sid": "ListTrainingAndParams",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::kalshibot4-staging",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "emos_params/*",
+            "emos_params_v2/*",
+            "training_samples/*",
+            "deploys/*"
+          ]
+        }
+      }
+    }
+  ]
+}
