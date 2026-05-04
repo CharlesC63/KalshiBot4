@@ -82,7 +82,7 @@ def evaluate_alpha_portfolio(rc: RedisClient) -> AlphaHealth:
     active_count = 0
     sum_abs = 0.0
     source_counts: dict[str, int] = {}
-    for sid, rec in records.items():
+    for _sid, rec in records.items():
         try:
             w = float(getattr(rec, "weight", 0.0) or 0.0)
         except (TypeError, ValueError):

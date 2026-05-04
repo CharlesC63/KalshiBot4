@@ -278,8 +278,11 @@ class WSHandler:
         ctx_conviction = int(data.get("conviction", 0))
         ctx_edge = float(data.get("edge_pct", 0.0))
         try:
-            from kalshibot4.shared.config import settings  # local import: avoid circulars on hot path
             import json as _json
+
+            from kalshibot4.shared.config import (
+                settings,  # local import: avoid circulars on hot path
+            )
             if trade_id and self._redis is not None:
                 raw = self._redis.conn.get(f"decision_ctx:{trade_id}")
                 if raw:

@@ -42,9 +42,9 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-UTC = timezone.utc
+UTC = UTC
 
 from loguru import logger
 
@@ -417,7 +417,6 @@ async def reconcile_once(
                 pass
 
     # Equity SoD — seed or backfill.
-    equity_sod_was_just_seeded = not equity_sod_raw
     if not equity_sod_raw:
         equity_sod_cents = new_equity_cents
         # Distinguish "first reconcile ever" (sod_was_just_seeded == True)

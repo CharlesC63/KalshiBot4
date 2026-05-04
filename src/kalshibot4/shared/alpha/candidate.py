@@ -36,7 +36,6 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Optional
 
 from kalshibot4.shared.alpha.features.library import FeatureDef
 from kalshibot4.shared.alpha.operators import OperatorDef
@@ -48,7 +47,7 @@ from kalshibot4.shared.alpha.registry import SignalFamily, SignalInputs
 # the same shape ``FeatureDef.extract`` would (``float | None``). The default
 # ``None`` provider falls back to the in-library ``FeatureDef.extract`` —
 # i.e. the offline/online path behaves identically unless overridden.
-FeatureProvider = Callable[[str, SignalInputs], Optional[float]]
+FeatureProvider = Callable[[str, SignalInputs], float | None]
 
 
 def _candidate_signal_id(

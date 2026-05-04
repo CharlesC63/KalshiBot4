@@ -318,8 +318,8 @@ async def fetch_all_stations(
 __all__ = [
     "MODEL_SPECS",
     "PER_MODEL_TTL_SEC",
-    "PerModelForecast",
     "TARGETS",
+    "PerModelForecast",
     "fetch_all_stations",
     "redis_key",
 ]

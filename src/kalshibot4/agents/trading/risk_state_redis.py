@@ -208,7 +208,7 @@ def is_pending_order(rc: RedisClient, ticker: str) -> bool:
 
 def rebuild_pending_orders_from_kalshi(
     rc: RedisClient,
-    orders: "list",
+    orders: list,
 ) -> None:
     """Rebuild `pending_orders:{ticker}` keys from authoritative Kalshi state.
 

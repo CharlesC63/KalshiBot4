@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import signal
 from contextlib import suppress
+from datetime import UTC
 
 from loguru import logger
 
@@ -290,7 +291,7 @@ async def _pending_orders_sync_loop(
 
 
 async def _stale_resting_orders_loop(
-    rc: "RedisClient",
+    rc: RedisClient,
     stop_event: asyncio.Event,
     interval_seconds: int = 300,
     grace_seconds: int = 600,  # FIX-R3B-1: shorten grace; Kalshi auto-cancels on close, 10min plenty
@@ -308,7 +309,7 @@ async def _stale_resting_orders_loop(
     loop covers the race where our `pending_orders` set still references
     the order after Kalshi has moved on.
     """
-    from datetime import datetime, timezone
+    from datetime import datetime
     logger.info(
         "stale_resting_orders: loop started (interval={}s, grace={}s)",
         interval_seconds,
@@ -322,7 +323,7 @@ async def _stale_resting_orders_loop(
             orders = await asyncio.to_thread(
                 kalshi_client.get_orders, "resting", None
             )
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             cancelled = 0
             for o in orders or []:
                 ticker = getattr(o, "ticker", "")

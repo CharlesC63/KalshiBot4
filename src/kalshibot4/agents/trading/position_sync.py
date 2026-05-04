@@ -22,6 +22,7 @@ The Kalshi REST call is sync, so it's wrapped in `asyncio.to_thread`.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC
 
 from loguru import logger
 
@@ -49,7 +50,7 @@ def _r3b2_is_closed_pending(ticker: str) -> bool:
     Cached and best-effort: any error returns False (preserve old behavior).
     """
     import time
-    from datetime import datetime, timezone
+    from datetime import datetime
     now_ts = time.time()
     cached = _r3b2_market_cache.get(ticker)
     close_dt = None
@@ -71,7 +72,7 @@ def _r3b2_is_closed_pending(ticker: str) -> bool:
         _r3b2_market_cache[ticker] = (now_ts, close_dt)
     if close_dt is None:
         return False
-    age = (datetime.now(timezone.utc) - close_dt).total_seconds()
+    age = (datetime.now(UTC) - close_dt).total_seconds()
     return age > R3B2_CLOSE_GRACE_SEC
 
 
