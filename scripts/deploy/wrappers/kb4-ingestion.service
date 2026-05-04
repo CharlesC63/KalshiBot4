@@ -1,0 +1,23 @@
+[Unit]
+Description=KB4 ingestion agent (Phase D.2 wrapper)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/kb4/kb4.env.nonsecret
+WorkingDirectory=/opt/kalshibot4
+ExecStart=/usr/local/bin/kb4-ingestion-wrapper
+Restart=on-failure
+RestartSec=10s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=kb4-ingestion
+
+ProtectSystem=strict
+ReadWritePaths=/var/log /tmp /etc/kb4
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
