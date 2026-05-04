@@ -37,6 +37,14 @@ import numpy as np
 from loguru import logger
 from scipy.stats import t as student_t
 
+from kalshibot4.shared.calibration.isotonic_tail import (
+    IsotonicTailModel,
+    apply_isotonic_correction,
+    model_from_bytes,
+)
+from kalshibot4.shared.calibration.isotonic_tail import (
+    s3_key as isotonic_s3_key,
+)
 from kalshibot4.shared.config.settings import settings
 from kalshibot4.shared.models import CalibratedForecast
 
@@ -46,6 +54,13 @@ from kalshibot4.shared.models import CalibratedForecast
 _CACHE_PATH: str | None = None
 _CACHE_MTIME: float | None = None
 _CACHE_DATA: dict[str, dict] = {}
+
+# Phase E.5: per-(station,target) isotonic model cache. Populated lazily
+# on first use and never invalidated within a process — refits are
+# expensive and the populator job runs daily, so a stale model for up to
+# 24h is acceptable. ``None`` is a NEGATIVE-cache sentinel: we tried to
+# load and the S3 key wasn't there, so don't keep banging on S3.
+_ISO_CACHE: dict[tuple[str, str], IsotonicTailModel | None] = {}
 
 
 @dataclass(frozen=True)
@@ -63,6 +78,11 @@ class TailCalConfig:
     df: int
     inflation_cap: float
     residual_stats_path: str
+    # Phase E.5: ML isotonic correction. When `isotonic` is True we look
+    # up a per-(station,target) `IsotonicTailModel` from S3 (cached in
+    # process) and combine its k_iso with the classical scalar.
+    isotonic: bool = False
+    isotonic_cap: float = 3.0
 
 
 def _resolve_bool(env_name: str, default: bool) -> bool:
@@ -84,15 +104,62 @@ def resolve_config() -> TailCalConfig:
             "TAIL_CAL_RESIDUAL_STATS_PATH",
             settings.TAIL_CAL_RESIDUAL_STATS_PATH,
         ),
+        isotonic=_resolve_bool("TAIL_CAL_ISOTONIC", settings.TAIL_CAL_ISOTONIC),
+        isotonic_cap=float(
+            os.environ.get("TAIL_CAL_ISOTONIC_CAP", settings.TAIL_CAL_ISOTONIC_CAP),
+        ),
     )
 
 
 def reset_cache() -> None:
-    """Forget the in-memory residual-stats cache. Used by tests."""
+    """Forget the in-memory residual-stats + isotonic-model caches. Used by tests."""
     global _CACHE_PATH, _CACHE_MTIME, _CACHE_DATA
     _CACHE_PATH = None
     _CACHE_MTIME = None
     _CACHE_DATA = {}
+    _ISO_CACHE.clear()
+
+
+def _load_isotonic_model(station: str, target: str) -> IsotonicTailModel | None:
+    """Pull and cache the per-(station,target) isotonic model from S3.
+
+    Returns ``None`` (and negatively caches) on any failure — missing
+    bucket, missing key, deserialise error, etc. Tail-cal must NEVER
+    raise from this path: trading agents need a deterministic fallback
+    to the classical scalar.
+    """
+    key = (station.upper(), target.lower())
+    if key in _ISO_CACHE:
+        return _ISO_CACHE[key]
+
+    # Local import: don't pull boto3 into modules that just want the
+    # pure t-prob helpers. The S3 client is built once per process.
+    from kalshibot4.shared.s3.client import S3Client
+
+    try:
+        s3 = S3Client.from_settings()
+        s3_key_str = isotonic_s3_key(station, target)
+        blob = s3._get_bytes(s3_key_str)
+    except Exception as exc:
+        logger.warning(
+            "isotonic_tail: S3 fetch failed for {}/{} ({}); falling back to k_classical",
+            station, target, exc,
+        )
+        _ISO_CACHE[key] = None
+        return None
+
+    if blob is None:
+        _ISO_CACHE[key] = None
+        return None
+
+    model = model_from_bytes(blob)
+    _ISO_CACHE[key] = model
+    if model is not None:
+        logger.info(
+            "isotonic_tail loaded {}/{}: training_n={} rmse={:.4f}",
+            station, target, model.training_n, model.rmse,
+        )
+    return model
 
 
 def _load_residual_stats(path: str) -> dict[str, dict]:
@@ -154,6 +221,14 @@ def get_inflation_factor(
     return float(min(max(k, 1.0), cfg.inflation_cap))
 
 
+# Representative z used to evaluate the isotonic model into a single
+# scalar inflation factor. We pick z=2.0 because the diagnosis showed the
+# overconfidence kicks in at ~2σ — exactly the regime the wrapper is
+# designed to fix. Lower z would dilute the correction; higher z would
+# extrapolate aggressively into a region with few training samples.
+_ISOTONIC_REPRESENTATIVE_Z = 2.0
+
+
 def inflate_sigma(
     forecast: CalibratedForecast,
     station: str,
@@ -164,13 +239,32 @@ def inflate_sigma(
 
     ``forecast'`` is a shallow copy; ``params_used`` and other fields are
     untouched so the EMOS coefficient lineage is preserved for audit.
+
+    Phase E.5: when ``config.isotonic`` is True, the applied factor is
+    ``min(isotonic_cap, max(k_classical, k_iso))`` where ``k_iso`` is the
+    isotonic estimator evaluated at z=2 (representative tail). The two
+    multipliers compose by taking the larger so a strong classical
+    inflator is never *under*-cut by a quiet isotonic fit.
     """
     cfg = config or resolve_config()
-    k = get_inflation_factor(station, target, cfg)
-    if k == 1.0 or forecast.sigma_cal <= 0:
+    k_classical = get_inflation_factor(station, target, cfg)
+
+    k_iso = 1.0
+    if cfg.isotonic:
+        model = _load_isotonic_model(station, target)
+        k_iso = apply_isotonic_correction(
+            model, _ISOTONIC_REPRESENTATIVE_Z, cap=cfg.isotonic_cap,
+        )
+
+    k_final = min(cfg.isotonic_cap, max(k_classical, k_iso))
+    logger.debug(
+        "tail_cal_isotonic station={} target={} k_classical={:.3f} k_iso={:.3f} k_final={:.3f}",
+        station, target, k_classical, k_iso, k_final,
+    )
+    if k_final == 1.0 or forecast.sigma_cal <= 0:
         return forecast, 1.0
-    new_sigma = float(forecast.sigma_cal * k)
-    return replace(forecast, sigma_cal=new_sigma), k
+    new_sigma = float(forecast.sigma_cal * k_final)
+    return replace(forecast, sigma_cal=new_sigma), k_final
 
 
 def t_prob_above(threshold: float, mu: float, sigma: float, df: int) -> float:

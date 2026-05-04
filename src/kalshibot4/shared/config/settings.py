@@ -128,6 +128,13 @@ class Settings(BaseSettings):
     # Where the residual-stats cache lives. JSON file with structure
     # {"<STATION>/<target>": {"k_st": float, "n": int, "computed_utc": iso}}.
     TAIL_CAL_RESIDUAL_STATS_PATH: str = "/tmp/tail_cal_residual_stats.json"
+    # Phase E.5: ML isotonic tail correction. When enabled, the wrapper
+    # additionally loads a pickled `IsotonicTailModel` from S3 per
+    # (station, target) and combines its prediction with the classical
+    # scalar via `k_final = clip(max(k_classical, k_iso), 1, 3)`. Off by
+    # default — flip on per agent after the 1-day shadow run finishes.
+    TAIL_CAL_ISOTONIC: bool = False
+    TAIL_CAL_ISOTONIC_CAP: float = 3.0
 
 
 settings = Settings()
