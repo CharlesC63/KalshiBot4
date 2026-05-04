@@ -66,6 +66,10 @@ class EnsemblePercentiles:
     gfs_mean: float | None = None
     ecmwf_mean: float | None = None
     schema_version: str = SCHEMA_VERSION
+    # v4.1: per-source spreads + NBM deterministic, additive only.
+    gfs_std: float | None = None
+    ecmwf_std: float | None = None
+    nbm_mean: float | None = None
 
 
 # ---------- Calibration (shared between Agent 1 predict / Agent 3 fit) ----------
@@ -78,6 +82,22 @@ class TrainingSample:
     Agent 1 writes the forecast fields at ingestion time; the observation
     field is filled in post-close once the NWS CLI report is available.
     Agent 3 reads the 30-day window from S3 to refit.
+
+    v4.1: per-source archival
+    -------------------------
+    The optional ``gfs_*`` / ``ecmwf_*`` / ``nbm_mean`` fields exist so a
+    future ensemble-blend solver can fit GFS+ECMWF+NBM weights per
+    (station, target). They are populated by ``training_archive.archive_cycle``
+    when the upstream :class:`EnsemblePercentiles` carries the per-source
+    breakdowns; older samples written before this PR landed remain
+    deserialisable because every new field defaults to ``None``.
+
+    The global ``schema_version`` constant intentionally stays ``"1"``: the
+    S3 client's ``_check_schema`` compares it against every dataclass on
+    every read, so bumping it would force-reject every other type's payload
+    until each writer was updated. Backwards compatibility for
+    ``TrainingSample`` specifically is enforced by the
+    ``__dataclass_fields__`` kwargs filter in the deserialiser.
     """
 
     station: str
@@ -87,6 +107,12 @@ class TrainingSample:
     ensemble_std: float
     observation: float | None = None  # filled at post-close
     schema_version: str = SCHEMA_VERSION
+    # v4.1: per-source archival for future ensemble blend solver.
+    gfs_mean: float | None = None
+    gfs_std: float | None = None
+    ecmwf_mean: float | None = None
+    ecmwf_std: float | None = None
+    nbm_mean: float | None = None  # NBM is deterministic — no native std.
 
 
 @dataclass

@@ -43,12 +43,35 @@ def _build_sample(
     key: EnsembleKey,
     percentiles: EnsemblePercentiles,
 ) -> Any:
-    """Build a `TrainingSample` from the fresh ensemble output."""
+    """Build a `TrainingSample` from the fresh ensemble output.
+
+    v4.1: per-source archival for future ensemble blend solver.
+    Populates the optional ``gfs_*`` / ``ecmwf_*`` / ``nbm_mean`` fields
+    when the upstream ``EnsemblePercentiles`` carries them. Old percentiles
+    payloads (pre-this-PR) leave the fields ``None``, and the
+    ``TrainingSample`` defaults handle that transparently.
+    """
     cls = _resolve_training_sample()
     if cls is None:
         raise RuntimeError(
             "TrainingSample not yet available on shared.models — Agent 3 must land first"
         )
+    # Filter to whatever optional v4.1 fields the local TrainingSample
+    # supports; this keeps the writer working against an older models.py
+    # that doesn't yet carry the per-source columns (e.g. during deploy
+    # rollover when the consumer side has bumped but Agent 1 hasn't).
+    extras: dict[str, Any] = {}
+    fields_now: set[str] = set(getattr(cls, "__dataclass_fields__", {}).keys())
+    candidates = {
+        "gfs_mean": getattr(percentiles, "gfs_mean", None),
+        "gfs_std": getattr(percentiles, "gfs_std", None),
+        "ecmwf_mean": getattr(percentiles, "ecmwf_mean", None),
+        "ecmwf_std": getattr(percentiles, "ecmwf_std", None),
+        "nbm_mean": getattr(percentiles, "nbm_mean", None),
+    }
+    for name, value in candidates.items():
+        if name in fields_now and value is not None:
+            extras[name] = value
     return cls(
         station=key.station,
         target=key.target,
@@ -56,6 +79,7 @@ def _build_sample(
         ensemble_mean=percentiles.mean,
         ensemble_std=percentiles.std,
         observation=None,
+        **extras,
     )
 
 
