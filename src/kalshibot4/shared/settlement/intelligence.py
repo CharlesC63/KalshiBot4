@@ -18,12 +18,12 @@ whereas DST and bias are ADDITIVE adjustments on top of the ASOS estimate.
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import numpy as np
+from loguru import logger
 from scipy.stats import norm
 
 from kalshibot4.shared.models import CalibratedForecast
@@ -42,8 +42,6 @@ from .tail_calibration import (
     t_prob_below,
     t_prob_in_range,
 )
-
-logger = logging.getLogger(__name__)
 
 DEFAULT_MC_N = 10_000
 DEFAULT_RNG_SEED = 42
@@ -117,8 +115,8 @@ def compute_settlement_probability(
         forecast_for_eval = calibrated_forecast
         use_student_t = False
         logger.info(
-            "tail_cal_shadow station=%s target=%s ticker=%s k_st=%.3f "
-            "sigma_unwrapped=%.3f sigma_wrapped=%.3f",
+            "tail_cal_shadow station={} target={} ticker={} k_st={:.3f} "
+            "sigma_unwrapped={:.3f} sigma_wrapped={:.3f}",
             station, target, ticker, k_applied,
             calibrated_forecast.sigma_cal, wrapped_forecast.sigma_cal,
         )
@@ -295,7 +293,7 @@ def get_dst_observation_window(
     """
     tz_name = STATION_TIMEZONE.get(station)
     if not tz_name:
-        logger.warning("Unknown timezone for %s; assuming America/New_York", station)
+        logger.warning("Unknown timezone for {}; assuming America/New_York", station)
         tz_name = "America/New_York"
 
     tz = ZoneInfo(tz_name)
@@ -373,7 +371,7 @@ def _dst_adjustment(
                     "DST spring-forward: one hour lost from observation window",
                 )
     except Exception as exc:
-        logger.warning("DST window computation failed for %s: %s", station, exc)
+        logger.warning("DST window computation failed for {}: {}", station, exc)
         reasons.append(f"DST computation error: {exc}")
 
     return dst_adj, is_high_uncertainty, reasons

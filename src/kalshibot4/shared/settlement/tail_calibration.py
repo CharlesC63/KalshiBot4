@@ -29,18 +29,16 @@ References
 from __future__ import annotations
 
 import json
-import logging
 import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
+from loguru import logger
 from scipy.stats import t as student_t
 
 from kalshibot4.shared.config.settings import settings
 from kalshibot4.shared.models import CalibratedForecast
-
-logger = logging.getLogger(__name__)
 
 # Module-level cache of the residual-stats JSON. We only re-read if the
 # file's mtime changes — repeated calls on the same forecast tick stay
@@ -103,7 +101,7 @@ def _load_residual_stats(path: str) -> dict[str, dict]:
     if not p.exists():
         if _CACHE_PATH != path:
             logger.warning(
-                "Tail-cal: residual-stats cache %s not present; k_st=1.0 fallback "
+                "Tail-cal: residual-stats cache {} not present; k_st=1.0 fallback "
                 "for all stations until the daily job populates it.",
                 path,
             )
@@ -120,7 +118,7 @@ def _load_residual_stats(path: str) -> dict[str, dict]:
         with p.open() as f:
             _CACHE_DATA = json.load(f)
     except (OSError, json.JSONDecodeError) as exc:
-        logger.warning("Tail-cal: failed to read %s (%s); using empty cache.", path, exc)
+        logger.warning("Tail-cal: failed to read {} ({}); using empty cache.", path, exc)
         _CACHE_DATA = {}
     _CACHE_PATH = path
     _CACHE_MTIME = mtime
