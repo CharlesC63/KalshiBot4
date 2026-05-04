@@ -67,14 +67,36 @@ def _pdf_to_percentiles(
     target: str,
     valid_date: date,
     pdf: GrandEnsemblePDF,
+    ensemble_data: EnsembleData | None = None,
 ) -> EnsemblePercentiles:
-    """Project a GrandEnsemblePDF down to the Redis-transport shape."""
+    """Project a GrandEnsemblePDF down to the Redis-transport shape.
+
+    v4.1: also project per-source means/stds (GFS, ECMWF) and the NBM
+    deterministic value when ``ensemble_data`` is supplied. NBM is keyed
+    by ``valid_date`` on ``ensemble_data.nbm_max`` / ``nbm_min`` and may
+    be missing for any single day (logged upstream — we tolerate that).
+    """
     gfs_mean: float | None = None
+    gfs_std: float | None = None
     ecmwf_mean: float | None = None
+    ecmwf_std: float | None = None
     if "gfs" in pdf.model_slices and len(pdf.model_slices["gfs"]) > 0:
-        gfs_mean = float(np.nanmean(pdf.model_slices["gfs"]))
+        gfs_slice = pdf.model_slices["gfs"]
+        gfs_mean = float(np.nanmean(gfs_slice))
+        gfs_std = float(np.nanstd(gfs_slice))
     if "ifs" in pdf.model_slices and len(pdf.model_slices["ifs"]) > 0:
-        ecmwf_mean = float(np.nanmean(pdf.model_slices["ifs"]))
+        ifs_slice = pdf.model_slices["ifs"]
+        ecmwf_mean = float(np.nanmean(ifs_slice))
+        ecmwf_std = float(np.nanstd(ifs_slice))
+
+    nbm_mean: float | None = None
+    if ensemble_data is not None:
+        series = ensemble_data.nbm_max if target == "max" else ensemble_data.nbm_min
+        if series is not None and not series.empty and valid_date in series.index:
+            val = series.loc[valid_date]
+            if np.isfinite(val):
+                nbm_mean = float(val)
+
     finite_members = np.isfinite(pdf.member_values).sum()
     return EnsemblePercentiles(
         station=station,
@@ -90,6 +112,9 @@ def _pdf_to_percentiles(
         n_members=int(finite_members),
         gfs_mean=gfs_mean,
         ecmwf_mean=ecmwf_mean,
+        gfs_std=gfs_std,
+        ecmwf_std=ecmwf_std,
+        nbm_mean=nbm_mean,
     )
 
 
@@ -139,7 +164,9 @@ def _fetch_one_station_sync(
             if not _pdf_is_valid(pdf):
                 continue
             out[EnsembleKey(station_icao, target, valid_date.isoformat())] = (
-                _pdf_to_percentiles(station_icao, target, valid_date, pdf)
+                _pdf_to_percentiles(
+                    station_icao, target, valid_date, pdf, ensemble_data,
+                )
             )
 
     INGESTION_FETCH_TOTAL.labels(source="open_meteo", outcome="ok").inc()
