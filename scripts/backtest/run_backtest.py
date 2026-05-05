@@ -79,6 +79,11 @@ def run_stage_1(
     train = df.iloc[train_idx]
     test = df.iloc[test_idx]
 
+    # FIX-STAGE2-MICRO (2026-05-04): Fix #2 (no_old_coefs_factor=1.0) was
+    # REVERTED — it caused a regression by shrinking var_intercept toward
+    # var_prior=10.0, inflating sigma_cal mean from 1.56 → 3.38. Ridge stays
+    # OFF on cold-start walk-forward folds. Keeping Fix #1 (hour_utc) only.
+
     try:
         params = fit_seasonal(
             ensemble_mean=train["ensemble_mean"].values,
@@ -139,6 +144,7 @@ def _slice_feature_data(
     station: str,
     mc_df: pd.DataFrame | None,
     dates: pd.Series,
+    target: str = "",
 ) -> dict[str, np.ndarray] | None:
     """Build the ``feature_data`` dict expected by ``fit_microclimate``.
 
@@ -146,6 +152,19 @@ def _slice_feature_data(
     no feature module, or any requested date is absent from the shard. The
     ``None`` case triggers the existing seasonal-only fallback inside
     ``fit_microclimate``.
+
+    FIX-STAGE2-MICRO (2026-05-04): the microclimate parquet stores DAILY
+    aggregates only — there is no per-row ``hour_utc`` column. The KMDW
+    lake-breeze gate (``time_gate = (hour ∈ [18,21]) UTC``) was therefore
+    silently fed all-zeros and pinned ``lake_breeze_probability`` to 0 on
+    every row. Fix: synthesize ``hour_utc`` from the target type. For daily
+    MAX (afternoon peak ≈ 1-4 PM local Chicago = 18-21 UTC) we set hour=19,
+    so the time-gate fires whenever the wind/thermal/direction conditions
+    are right. For daily MIN (overnight low) we set hour=6 so the gate is
+    correctly off — lake breezes are an afternoon phenomenon. ``hour_utc``
+    is supplied alongside the raw Open-Meteo variables so KMDW's DERIVED
+    callable picks it up; other stations ignore it (their feature modules
+    don't reference it).
     """
     from kalshibot4.shared.calibration.v2.features import get_open_meteo_variables
 
@@ -169,6 +188,13 @@ def _slice_feature_data(
         if np.any(np.isnan(arr)):
             return None
         out[var] = arr
+
+    # FIX-STAGE2-MICRO: inject target-conditional hour_utc for KMDW lake-breeze.
+    n = len(requested)
+    if str(target).lower() == "max":
+        out["hour_utc"] = np.full(n, 19.0, dtype=np.float64)  # afternoon peak (UTC)
+    else:
+        out["hour_utc"] = np.full(n, 6.0, dtype=np.float64)   # overnight low (UTC)
     return out
 
 
@@ -195,9 +221,10 @@ def run_stage_2(
     test = df.iloc[test_idx]
     station = df["station"].iloc[0] if "station" in df.columns else ""
 
+    target_str = df["target"].iloc[0] if "target" in df.columns else ""
     mc_df = load_microclimate_for_station(station, root=microclimate_root)
-    train_feature_data = _slice_feature_data(station, mc_df, train["date"])
-    test_feature_data = _slice_feature_data(station, mc_df, test["date"])
+    train_feature_data = _slice_feature_data(station, mc_df, train["date"], target=target_str)
+    test_feature_data = _slice_feature_data(station, mc_df, test["date"], target=target_str)
 
     if train_feature_data is None and station and station not in _MICROCLIMATE_WARNED:
         _MICROCLIMATE_WARNED.add(station)
@@ -207,6 +234,9 @@ def run_stage_2(
             station,
         )
 
+    # FIX-STAGE2-MICRO (2026-05-04): Fix #2 REVERTED — see run_stage_1 above.
+    # Keeping Fix #1 (hour_utc injection in _slice_feature_data) only.
+
     try:
         params = fit_microclimate(
             ensemble_mean=train["ensemble_mean"].values,
@@ -215,7 +245,7 @@ def run_stage_2(
             observations=train["obs"].values,
             station=station,
             feature_data=train_feature_data,
-            target=df["target"].iloc[0] if "target" in df.columns else "",
+            target=target_str,
         )
     except ValueError as exc:
         logger.warning("Stage 2 fit failed: {}; using identity params.", exc)
@@ -279,10 +309,11 @@ def run_stage_4(
     train = df.iloc[train_idx]
     test = df.iloc[test_idx]
     station = df["station"].iloc[0] if "station" in df.columns else ""
+    target_str = df["target"].iloc[0] if "target" in df.columns else ""
 
     mc_df = load_microclimate_for_station(station, root=microclimate_root)
-    train_feature_data = _slice_feature_data(station, mc_df, train["date"])
-    test_feature_data = _slice_feature_data(station, mc_df, test["date"])
+    train_feature_data = _slice_feature_data(station, mc_df, train["date"], target=target_str)
+    test_feature_data = _slice_feature_data(station, mc_df, test["date"], target=target_str)
 
     if train_feature_data is None and station and station not in _GBM_WARNED:
         _GBM_WARNED.add(station)

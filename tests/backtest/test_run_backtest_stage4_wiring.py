@@ -122,7 +122,8 @@ def test_run_stage_4_dispatches_to_gbm(tmp_path, monkeypatch):
         train_idx, test_idx, df, microclimate_root=tmp_path
     )
 
-    # Fit got a non-None feature_data dict keyed by KNYC's FEATURES list.
+    # Fit got a non-None feature_data dict keyed by KNYC's FEATURES list,
+    # plus ``hour_utc`` injected by FIX-STAGE2-MICRO (KMDW lake-breeze gate).
     fit_fd = captured["fit_feature_data"]
     assert isinstance(fit_fd, dict)
     assert set(fit_fd.keys()) == {
@@ -130,6 +131,7 @@ def test_run_stage_4_dispatches_to_gbm(tmp_path, monkeypatch):
         "wind_speed_10m",
         "shortwave_radiation",
         "wind_direction_850hpa",
+        "hour_utc",
     }
     assert all(v.shape == (len(train_idx),) for v in fit_fd.values())
     assert captured["fit_train_n"] == len(train_idx)

@@ -64,6 +64,14 @@ _FIX_V2_PRIORS_LAM_VAR_DEFAULT: float = 0.5
 _FIX_V2_PRIORS_LAM_MU_SEASONAL_DEFAULT: float = 0.001
 _FIX_V2_PRIORS_VAR_SLOPE_FLOOR_DEFAULT: float = 0.05
 _FIX_V2_PRIORS_VAR_PRIOR_DEFAULT: tuple[float, float, float, float] = (10.0, 1.0, 0.0, 0.0)
+# FIX-STAGE2-MICRO (2026-05-04): cold-start ridge factor. When old_coefs is
+# None (walk-forward backtest, first-time prod fit), the legacy adaptive-ridge
+# tier collapses lam_var to 0 — leaving the variance equation unregularized,
+# which lets var_intercept peg the upper bound on tight-spread folds. Setting
+# this to 1.0 applies the configured lam_var even when there's no prior fit
+# to compare against. Default 0.0 preserves legacy behaviour; backtest harness
+# sets it to 1.0 explicitly via SeasonalEMOSConfig(no_old_coefs_factor=1.0).
+_FIX_STAGE2_MICRO_COLD_START_DEFAULT: float = 0.0
 
 # FIX-V2-PRIORS adaptive-ridge revision (2026-05-03):
 # After the initial backtest of the global ridge/widened-bounds change
@@ -129,13 +137,22 @@ def _count_old_pegs(
     return n
 
 
-def _peg_tier_factor(old_pegs: int | None) -> float:
+def _peg_tier_factor(old_pegs: int | None, cold_start_factor: float = 0.0) -> float:
     """Map old-fit peg count to a multiplicative ridge factor.
 
     See module-level docstring for tier rationale.
+
+    Args:
+        old_pegs: Number of OLD-fit coefficients pegged at OLD bounds, or
+            ``None`` if no prior fit exists.
+        cold_start_factor: FIX-STAGE2-MICRO ridge factor applied when
+            ``old_pegs is None``. Default 0.0 preserves legacy behaviour
+            (no shrinkage on cold start). Backtest callers set 1.0 to
+            apply the configured lam_var on every fold so var_intercept
+            doesn't peg the upper bound when ensemble_std is tight.
     """
     if old_pegs is None:
-        return 0.0
+        return float(cold_start_factor)
     if old_pegs >= 2:
         return 1.0
     if old_pegs == 1:
@@ -201,6 +218,8 @@ class SeasonalEMOSConfig:
     # FIX-V2-PRIORS regularizers (see class docstring for semantics).
     lam_var: float = _FIX_V2_PRIORS_LAM_VAR_DEFAULT
     lam_mu_seasonal: float = _FIX_V2_PRIORS_LAM_MU_SEASONAL_DEFAULT
+    # FIX-STAGE2-MICRO: cold-start ridge factor. See module-level constant.
+    no_old_coefs_factor: float = _FIX_STAGE2_MICRO_COLD_START_DEFAULT
     var_prior: tuple[float, float, float, float] = _FIX_V2_PRIORS_VAR_PRIOR_DEFAULT
 
 
@@ -352,7 +371,10 @@ def fit_seasonal(
     # the prior fit was constrained, and only shrinks the variance
     # equation toward var_prior when the OLD fit visibly hit its bounds.
     old_pegs = _count_old_pegs(old_coefs)
-    tier_factor = _peg_tier_factor(old_pegs)
+    tier_factor = _peg_tier_factor(
+        old_pegs,
+        cold_start_factor=getattr(config, "no_old_coefs_factor", 0.0),
+    )
     lam_var_eff = float(config.lam_var) * tier_factor
     logger.info(
         f"FIX-V2-PRIORS adaptive ridge: station={station} target={target} "
