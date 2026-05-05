@@ -421,6 +421,51 @@ def test_should_skip_due_to_provenance_unit() -> None:
         today,
     )
     assert skip is False
+    # Prefix-protected (phase_e_stage2_promotion_*), fresh → skip.
+    skip, reason = handler_mod._should_skip_due_to_provenance(
+        {
+            "_provenance": {
+                "source": "phase_e_stage2_promotion_2026_04_20",
+                "fitted_date": "2026-04-20",
+            }
+        },
+        today,
+    )
+    assert skip is True
+    assert "protected" in reason.lower()
+    # Prefix-protected (phase2_stage1_promotion_*), fresh → skip.
+    skip, _ = handler_mod._should_skip_due_to_provenance(
+        {
+            "_provenance": {
+                "source": "phase2_stage1_promotion_2026_04_19",
+                "fitted_date": "2026-04-20",
+            }
+        },
+        today,
+    )
+    assert skip is True
+    # Prefix-protected but stale → refit.
+    skip, _ = handler_mod._should_skip_due_to_provenance(
+        {
+            "_provenance": {
+                "source": "phase_e_stage2_promotion_2026_04_10",
+                "fitted_date": "2026-04-10",
+            }
+        },
+        today,
+    )
+    assert skip is False
+    # Random unrelated prefix → not protected.
+    skip, _ = handler_mod._should_skip_due_to_provenance(
+        {
+            "_provenance": {
+                "source": "phase_x_random_2026_04_22",
+                "fitted_date": "2026-04-20",
+            }
+        },
+        today,
+    )
+    assert skip is False
 
 
 def test_module_imports_cleanly() -> None:

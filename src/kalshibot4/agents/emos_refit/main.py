@@ -96,12 +96,26 @@ WINDOW_DAYS: int = int(os.getenv("EMOS_REFIT_WINDOW_DAYS", "90"))
 EMOS_REFIT_TIER: str = os.getenv("EMOS_REFIT_TIER", "v2_stage1")
 
 # Overwrite protection gate (Track H #2, Option B).
+#
+# Exact-match list. A v2 blob whose ``_provenance.source`` is in this set
+# (and whose ``fitted_date`` is within PROVENANCE_MAX_AGE_DAYS) is
+# protected from being overwritten by the lambda_refit fitter.
 PROTECTED_PROVENANCE_SOURCES: frozenset[str] = frozenset({
     "live_source_d1",
     "stage1_live_source_d1_refit",
     "track_f_backfill",
     "track_f_nonoverlap_backfill",
 })
+
+# Prefix-match list. Any source whose value STARTS WITH one of these
+# prefixes is also protected. Used for time-stamped promotion sources
+# like ``phase_e_stage2_promotion_2026_05_05`` so future Phase-E runs
+# don't need a code change to be protected. Be conservative: only add
+# prefixes for sources that are KNOWN to be trustworthy.
+PROTECTED_PROVENANCE_SOURCE_PREFIXES: tuple[str, ...] = (
+    "phase_e_stage2_promotion_",
+    "phase2_stage1_promotion_",
+)
 PROVENANCE_MAX_AGE_DAYS: int = 7
 
 
@@ -139,7 +153,17 @@ def _should_skip_due_to_provenance(
     if not isinstance(provenance, dict):
         return False, "no _provenance breadcrumb"
     source = provenance.get("source")
-    if source not in PROTECTED_PROVENANCE_SOURCES:
+    is_protected = (
+        source in PROTECTED_PROVENANCE_SOURCES
+        or (
+            isinstance(source, str)
+            and any(
+                source.startswith(prefix)
+                for prefix in PROTECTED_PROVENANCE_SOURCE_PREFIXES
+            )
+        )
+    )
+    if not is_protected:
         return False, f"source={source!r} not protected"
     # Fitted date can live either in the provenance dict or at payload root.
     fitted_raw = provenance.get("fitted_date") or existing.get("fitted_date")
