@@ -140,12 +140,15 @@ def test_run_stage_2_passes_feature_data_when_present(tmp_path, monkeypatch):
     assert captured["fit_feature_data"] is not None
     fit_fd = captured["fit_feature_data"]
     assert isinstance(fit_fd, dict)
-    # KNYC declares 4 Open-Meteo variables.
+    # KNYC declares 4 Open-Meteo variables; FIX-STAGE2-MICRO also injects
+    # ``hour_utc`` (target-conditional) so KMDW lake-breeze gate can fire
+    # on daily-aggregate microclimate parquets.
     assert set(fit_fd.keys()) == {
         "cloud_cover",
         "wind_speed_10m",
         "shortwave_radiation",
         "wind_direction_850hpa",
+        "hour_utc",
     }
     # Train feature arrays are aligned to train_idx length.
     assert all(v.shape == (len(train_idx),) for v in fit_fd.values())

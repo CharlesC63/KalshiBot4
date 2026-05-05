@@ -30,6 +30,14 @@ _KLAX_ML_RH_THRESHOLD = 85.0     # %
 _KMDW_LAKE_BREEZE_THRESHOLD = 0.5
 _KMDW_OFFSHORE_THRESHOLD = 0.1
 
+# FIX-STAGE2-REGIME-C2 (PHASE_C2, 2026-05-05): per-target gates added per
+# PHASE_B_synthesis_and_roadmap.md §3. KNYC sea-breeze, KMIA convective.
+_KNYC_ONSHORE_DIR_MIN = 90.0     # 850 hPa onshore sector lower bound
+_KNYC_ONSHORE_DIR_MAX = 270.0    # 850 hPa onshore sector upper bound
+_KMIA_ONSHORE_DIR_MIN = 45.0     # 10 m onshore sector lower bound (Atlantic)
+_KMIA_ONSHORE_DIR_MAX = 135.0    # 10 m onshore sector upper bound
+_KMIA_CONVECTIVE_CAPE_THRESHOLD_J_KG = 1500.0  # KMIA/min convective gate
+
 
 def detect_regime(station: str, metar_state: dict) -> str | None:
     """Classify the current atmospheric regime for a station.
@@ -68,6 +76,13 @@ def detect_regime(station: str, metar_state: dict) -> str | None:
         return _detect_klax(metar_state)
     if key == "kmdw":
         return _detect_kmdw(metar_state)
+    # FIX-STAGE2-REGIME-C2 (PHASE_C2): KNYC + KMIA classifiers.
+    # These use ``target`` from metar_state when present so callers can
+    # gate on different signals for max vs min (e.g. KMIA/min uses cape).
+    if key == "knyc":
+        return _detect_knyc(metar_state)
+    if key == "kmia":
+        return _detect_kmia(metar_state)
     return None
 
 
@@ -103,6 +118,51 @@ def _detect_klax(state: dict) -> str:
     return "neither"
 
 
+def _detect_knyc(state: dict) -> str:
+    """KNYC sea-breeze gate (PHASE_C2, primary fix for KNYC/max -7.04%).
+
+    Sea-breeze regime mixing is the most likely failure for KNYC/max in the
+    sigma_fix table.  We split on 850 hPa wind direction at the target hour
+    (h19 UTC for tmax, h09 UTC for tmin):
+
+    - ``"onshore"``  — wind from 90°–270° (S–SSW maritime air)
+    - ``"offshore"`` — otherwise (continental N–W flow)
+
+    See PHASE_B_synthesis_and_roadmap.md §3.
+    """
+    wd850 = float(state.get("wind_direction_850hpa", 270.0)) % 360.0
+    if _KNYC_ONSHORE_DIR_MIN <= wd850 <= _KNYC_ONSHORE_DIR_MAX:
+        return "onshore"
+    return "offshore"
+
+
+def _detect_kmia(state: dict) -> str:
+    """KMIA gate (PHASE_C2, target-aware).
+
+    For KMIA/max: gate on Atlantic onshore vs offshore at 10 m (45°–135°).
+    For KMIA/min: gate on previous-day CAPE (>1500 J/kg => convective regime
+      where evaporatively-cooled outflow widens the early-morning low spread).
+
+    The classifier reads ``target`` from ``state`` (added by the caller).
+    Default behaviour (no target key) uses the wind-direction split.
+    """
+    target = str(state.get("target", "max")).lower()
+
+    if target == "min":
+        # KMIA/min convective gate. Caller should pass prev-day cape_max in
+        # ``cape``; if absent, fall back to the same-day value.
+        cape = float(state.get("cape", 0.0))
+        if cape > _KMIA_CONVECTIVE_CAPE_THRESHOLD_J_KG:
+            return "convective"
+        return "quiescent"
+
+    # tmax (default): sea-breeze gate on 10 m wind direction.
+    wd10 = float(state.get("wind_direction_10m", 0.0)) % 360.0
+    if _KMIA_ONSHORE_DIR_MIN <= wd10 <= _KMIA_ONSHORE_DIR_MAX:
+        return "onshore"
+    return "offshore"
+
+
 def _detect_kmdw(state: dict) -> str:
     from kalshibot4.shared.calibration.v2.features.kmdw import lake_breeze_probability
 
@@ -121,6 +181,87 @@ def _detect_kmdw(state: dict) -> str:
     if gate < _KMDW_OFFSHORE_THRESHOLD:
         return "offshore"
     return "mixed"
+
+
+# ---------------------------------------------------------------------------
+# Vectorised regime labelling for fit-time use
+# ---------------------------------------------------------------------------
+
+
+def compute_regime_labels(
+    station: str,
+    target: str,
+    feature_data: dict[str, np.ndarray] | None,
+) -> np.ndarray | None:
+    """Return a length-N array of regime labels for an entire training window.
+
+    Iterates :func:`detect_regime` row-by-row using ``feature_data`` so the
+    classifier semantics stay identical to the predict-time path.  Returns
+    ``None`` when:
+
+    - the station has no classifier (returns ``None`` from ``detect_regime``);
+    - or ``feature_data`` is ``None`` / missing required keys.
+
+    PHASE_C2 (2026-05-05): used by the regime-gated backtest path to drive
+    :func:`fit_per_regime`.
+
+    Args:
+        station: ICAO identifier (case-insensitive).
+        target: "max" or "min" (passed through to per-target classifiers).
+        feature_data: Dict of Open-Meteo arrays, all length N.
+
+    Returns:
+        ``np.ndarray`` of dtype ``object`` (str), shape (N,), or ``None``.
+    """
+    if feature_data is None:
+        return None
+
+    # Probe with the first row to discover whether the station has a classifier.
+    n = next(iter(feature_data.values())).shape[0]
+    if n == 0:
+        return None
+    probe_state = {k: float(v[0]) for k, v in feature_data.items()}
+    probe_state["target"] = target
+    probe = detect_regime(station, probe_state)
+    if probe is None:
+        return None
+
+    labels = np.empty(n, dtype=object)
+    for i in range(n):
+        state = {k: float(v[i]) for k, v in feature_data.items()}
+        state["target"] = target
+        lbl = detect_regime(station, state)
+        labels[i] = lbl if lbl is not None else "_pooled"
+    return labels
+
+
+def regime_split_is_viable(
+    labels: np.ndarray,
+    min_minority_fraction: float = 0.40,
+    min_minority_count: int = 30,
+) -> bool:
+    """Return True iff the smallest non-pooled regime is large enough to fit.
+
+    Implements the PHASE_B §3 guard: only split when minority ≥ 40 % AND
+    >= 30 samples.  When False, callers should fall back to a single pooled
+    fit (regime=None) and skip ``fit_per_regime``.
+
+    PHASE_C2 (2026-05-05).
+    """
+    if labels is None or len(labels) == 0:
+        return False
+    real = labels[labels != "_pooled"]
+    if len(real) == 0:
+        return False
+    unique, counts = np.unique(real, return_counts=True)
+    if len(unique) < 2:
+        return False
+    minority = counts.min()
+    if minority < min_minority_count:
+        return False
+    if minority / len(real) < min_minority_fraction:
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------

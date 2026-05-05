@@ -154,8 +154,34 @@ DERIVED: dict[str, Callable[..., np.ndarray]] = {
     ),
 }
 
+# FIX-STAGE2-VAR-FEATURES (PHASE_C1, 2026-05-05): per-station variance-equation
+# covariates. KLAX heuristic per Hughes & Hall 2010 + PHASE_A2 §6 (marine-layer
+# regime). Marine-layer days have suppressed daytime spread (low cloud caps the
+# inversion); Santa-Ana / clear-air days have high tmax variance. Surface RH
+# proxies for the marine layer; cloud_cover_low proxies for the stratocumulus
+# deck. Both belong on log(sigma).
+VAR_FEATURE_ORDER: list[str] = [
+    "cloud_cover_low_frac",
+    "relative_humidity_2m_frac",
+]
+
+VAR_DERIVED: dict[str, Callable[..., np.ndarray]] = {
+    "cloud_cover_low_frac": lambda d: np.clip(
+        np.asarray(d["cloud_cover_low"], dtype=np.float64) / 100.0, 0.0, 1.0
+    ),
+    "relative_humidity_2m_frac": lambda d: np.clip(
+        np.asarray(d["relative_humidity_2m"], dtype=np.float64) / 100.0, 0.0, 1.0
+    ),
+}
+
 
 def build_covariates(feature_data: dict[str, np.ndarray]) -> np.ndarray:
     """Assemble covariate matrix in FEATURE_ORDER from raw Open-Meteo data."""
     cols = [DERIVED[name](feature_data) for name in FEATURE_ORDER]
+    return np.column_stack(cols)
+
+
+def build_var_covariates(feature_data: dict[str, np.ndarray]) -> np.ndarray:
+    """Variance-equation covariate matrix (PHASE_C1)."""
+    cols = [VAR_DERIVED[name](feature_data) for name in VAR_FEATURE_ORDER]
     return np.column_stack(cols)

@@ -121,8 +121,28 @@ DERIVED: dict[str, Callable[..., np.ndarray]] = {
     "thermal_contrast": lambda d: thermal_contrast(d["temperature_2m"], d["soil_temperature_0cm"]),
 }
 
+# FIX-STAGE2-VAR-FEATURES (PHASE_C1): KMDW variance modulators per A2 §6.
+# wind_speed_925hpa: weak synoptic flow + lake-breeze regime tightens tmax
+# spread; strong flow reverts to seasonal sigma. thermal_contrast magnitude
+# proxies the lake-temperature differential which drives the diurnal range.
+VAR_FEATURE_ORDER: list[str] = [
+    "wind_speed_925hpa",
+    "thermal_contrast",
+]
+
+VAR_DERIVED: dict[str, Callable[..., np.ndarray]] = {
+    "wind_speed_925hpa": lambda d: np.asarray(d["wind_speed_925hpa"], dtype=np.float64),
+    "thermal_contrast": lambda d: thermal_contrast(d["temperature_2m"], d["soil_temperature_0cm"]),
+}
+
 
 def build_covariates(feature_data: dict[str, np.ndarray]) -> np.ndarray:
     """Assemble covariate matrix in FEATURE_ORDER from raw Open-Meteo data."""
     cols = [DERIVED[name](feature_data) for name in FEATURE_ORDER]
+    return np.column_stack(cols)
+
+
+def build_var_covariates(feature_data: dict[str, np.ndarray]) -> np.ndarray:
+    """Variance-equation covariate matrix (PHASE_C1)."""
+    cols = [VAR_DERIVED[name](feature_data) for name in VAR_FEATURE_ORDER]
     return np.column_stack(cols)

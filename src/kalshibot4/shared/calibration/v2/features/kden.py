@@ -202,8 +202,33 @@ DERIVED: dict[str, Callable[..., np.ndarray]] = {
     ),
 }
 
+# FIX-STAGE2-VAR-FEATURES (PHASE_C1, 2026-05-05): per-station variance-equation
+# covariates. KDEN heuristic per Allen 2019 + PHASE_A2 §6 (downslope/nocturnal
+# stable BL regime). Strong 700hPa flow (downslope events) widens tmax spread
+# significantly; lapse rate flips the variance regime — stable layers cap
+# afternoon mixing and tighten tmax. Both belong on log(sigma).
+VAR_FEATURE_ORDER: list[str] = [
+    "wind_speed_700hpa",
+    "700_850_lapse_rate",
+]
+
+VAR_DERIVED: dict[str, Callable[..., np.ndarray]] = {
+    "wind_speed_700hpa": lambda d: np.asarray(
+        d["wind_speed_700hpa"], dtype=np.float64
+    ),
+    "700_850_lapse_rate": lambda d: lapse_rate_700_850(
+        d["temperature_700hpa"], d["temperature_850hpa"]
+    ),
+}
+
 
 def build_covariates(feature_data: dict[str, np.ndarray]) -> np.ndarray:
     """Assemble covariate matrix in FEATURE_ORDER from raw Open-Meteo data."""
     cols = [DERIVED[name](feature_data) for name in FEATURE_ORDER]
+    return np.column_stack(cols)
+
+
+def build_var_covariates(feature_data: dict[str, np.ndarray]) -> np.ndarray:
+    """Variance-equation covariate matrix (PHASE_C1)."""
+    cols = [VAR_DERIVED[name](feature_data) for name in VAR_FEATURE_ORDER]
     return np.column_stack(cols)

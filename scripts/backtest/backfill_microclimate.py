@@ -117,6 +117,38 @@ TIMEOUT_S = 60
 RETRY_BACKOFFS_S: tuple[int, ...] = (10, 30, 60, 120, 240)
 MAX_ATTEMPTS = 5
 
+# ---------------------------------------------------------------------------
+# FIX-STAGE2-MICRO-V2 (2026-05-04): per-station UTC hour slices
+# ---------------------------------------------------------------------------
+#
+# The previous schema persisted only daily means/circular-means/etc. — that
+# loses the time-of-day signal that gates microclimate features (e.g. KMDW
+# lake-breeze fires only at 18–21 UTC). We now ALSO emit ``{var}_h{HH}``
+# columns sampled at the listed UTC hours for each station, alongside the
+# original daily aggregates (which stay for backwards compat).
+#
+# Hour selection:
+#   * h19 — mid-afternoon UTC (~1–3 PM local for US continental cities);
+#     dominant signal for daily-MAX (afternoon peak temperature).
+#   * h21 — late afternoon UTC (~2–3 PM Mountain / 1 PM Pacific); preferred
+#     for KDEN downslope and KLAX marine-layer state when the afternoon
+#     peak is later than 19 UTC.
+#   * h09 — pre-dawn UTC (~3–5 AM Eastern, 1–3 AM Pacific); dominant
+#     signal for daily-MIN (overnight low). Captures inversion strength
+#     and synoptic flow before the boundary layer wakes.
+#
+# Variables sampled at hours: only those that the feature modules actually
+# consume in time-gated derived features. Daily-mean variables (e.g.
+# temperature) keep their daily aggregate as the primary signal but ALSO
+# get hour slices so the harness can choose either.
+_STATION_HOUR_SLICES: dict[str, list[int]] = {
+    "KMDW": [9, 19],     # lake breeze fires at 19 UTC; min uses 09
+    "KDEN": [9, 21],     # downslope peaks at 21 UTC (~3 PM MDT)
+    "KLAX": [9, 21],     # marine layer reads at 21 UTC (~1 PM PDT)
+    "KMIA": [9, 19],     # afternoon convection at 19 UTC (~3 PM EDT)
+    "KNYC": [9, 19],     # afternoon thermal peak at 19 UTC (~3 PM EDT)
+}
+
 
 # ---------------------------------------------------------------------------
 # Aggregation policy
@@ -372,6 +404,13 @@ def payload_to_hourly_frame(payload: dict[str, Any], variables: list[str]) -> pd
     The Historical Forecast API returns ``hourly.time`` as ISO strings in the
     station's local tz (because we requested ``timezone=auto``). We parse them
     as naive timestamps so resample("D") groups on **local** calendar days.
+
+    FIX-STAGE2-MICRO-V2 (2026-05-04): also stamp the frame's ``attrs`` with
+    ``utc_offset_seconds`` from the payload so callers can derive a UTC
+    timestamp without re-parsing the response. We deliberately keep the
+    DataFrame's index in **local naive** time (existing daily aggregation
+    relies on ``resample("D")`` matching the station's local calendar day)
+    and let downstream code shift to UTC for hour slicing.
     """
     hourly = payload.get("hourly") or {}
     times = hourly.get("time") or []
@@ -392,7 +431,68 @@ def payload_to_hourly_frame(payload: dict[str, Any], variables: list[str]) -> pd
         cols[var] = values
     df = pd.DataFrame(cols, index=idx)
     df.index.name = "valid_time_local"
+    # FIX-STAGE2-MICRO-V2: persist tz offset for UTC hour slicing.
+    df.attrs["utc_offset_seconds"] = int(payload.get("utc_offset_seconds") or 0)
     return df
+
+
+def extract_hour_slices(
+    hourly_local_df: pd.DataFrame,
+    variables: list[str],
+    hours_utc: list[int],
+) -> pd.DataFrame:
+    """Extract hour-of-day slices from an hourly local-tz frame.
+
+    FIX-STAGE2-MICRO-V2 (2026-05-04). Returns one row per local calendar
+    day with columns ``{var}_h{HH}`` for each (variable, UTC hour) pair.
+    The output index is the local calendar date (matching the daily
+    aggregate index from ``aggregate_hourly_to_daily``) so the two
+    frames can be joined directly.
+
+    Args:
+        hourly_local_df: Local-tz hourly frame from ``payload_to_hourly_frame``
+            (its ``attrs["utc_offset_seconds"]`` is required).
+        variables: Internal canonical variable names to slice.
+        hours_utc: UTC hours (0–23) at which to sample.
+
+    Returns:
+        DataFrame indexed by ``date`` (naive midnight local) with one
+        column per (variable, hour) pair, named ``{var}_h{HH}``. Empty
+        if the input frame is empty or attrs are missing.
+    """
+    if hourly_local_df.empty or not hours_utc or not variables:
+        return pd.DataFrame()
+    offset_s = int(hourly_local_df.attrs.get("utc_offset_seconds", 0))
+    # local_naive + (-offset_s) = UTC. Build a UTC-indexed view.
+    utc_idx = hourly_local_df.index - pd.to_timedelta(offset_s, unit="s")
+    utc_view = hourly_local_df.copy()
+    utc_view.index = utc_idx
+    utc_view.index.name = "valid_time_utc"
+
+    out_frames: list[pd.DataFrame] = []
+    for hour in hours_utc:
+        # Pick rows whose UTC hour matches; the local calendar day each one
+        # falls into is what we want as the join key.
+        mask = utc_view.index.hour == int(hour)
+        if not mask.any():
+            continue
+        sub = utc_view.loc[mask, [v for v in variables if v in utc_view.columns]]
+        # Recover the local calendar day for each selected UTC timestamp.
+        local_days = (sub.index + pd.to_timedelta(offset_s, unit="s")).normalize()
+        sub = sub.copy()
+        sub.index = local_days
+        sub.index.name = "date"
+        # Some local days may have multiple matches if DST shifts; take first.
+        sub = sub[~sub.index.duplicated(keep="first")]
+        sub = sub.rename(columns={v: f"{v}_h{int(hour):02d}" for v in sub.columns})
+        out_frames.append(sub)
+
+    if not out_frames:
+        return pd.DataFrame()
+    joined = out_frames[0]
+    for nxt in out_frames[1:]:
+        joined = joined.join(nxt, how="outer")
+    return joined
 
 
 # ---------------------------------------------------------------------------
@@ -450,11 +550,20 @@ def fetch_station_microclimate(
     if daily.empty:
         return pd.DataFrame()
 
+    # FIX-STAGE2-MICRO-V2 (2026-05-04): join per-station UTC hour slices.
+    hour_slices = _STATION_HOUR_SLICES.get(station.upper(), [])
+    hour_cols: list[str] = []
+    if hour_slices:
+        sliced = extract_hour_slices(hourly, variables, hour_slices)
+        if not sliced.empty:
+            daily = daily.join(sliced, how="left")
+            hour_cols = list(sliced.columns)
+
     daily = daily.reset_index()
     daily["date"] = daily["date"].dt.strftime("%Y-%m-%d")
     daily["station"] = station.upper()
     daily["source"] = f"OPEN_METEO_HISTORICAL_FORECAST_{model}"
-    ordered_cols = ["date", "station", "source", *variables]
+    ordered_cols = ["date", "station", "source", *variables, *hour_cols]
     return daily[ordered_cols]
 
 
@@ -542,11 +651,20 @@ def backfill_microclimate(
             daily = aggregate_hourly_to_daily(hourly, variables)
             if daily.empty:
                 continue
+            # FIX-STAGE2-MICRO-V2: join hour slices in the fixture path too
+            # so unit tests exercise the same schema as live fetches.
+            hour_slices = _STATION_HOUR_SLICES.get(icao, [])
+            hour_cols: list[str] = []
+            if hour_slices:
+                sliced = extract_hour_slices(hourly, variables, hour_slices)
+                if not sliced.empty:
+                    daily = daily.join(sliced, how="left")
+                    hour_cols = list(sliced.columns)
             daily = daily.reset_index()
             daily["date"] = daily["date"].dt.strftime("%Y-%m-%d")
             daily["station"] = icao
             daily["source"] = f"OPEN_METEO_HISTORICAL_FORECAST_{model}_FIXTURE"
-            ordered_cols = ["date", "station", "source", *variables]
+            ordered_cols = ["date", "station", "source", *variables, *hour_cols]
             daily = daily[ordered_cols]
         else:
             daily = fetch_station_microclimate(

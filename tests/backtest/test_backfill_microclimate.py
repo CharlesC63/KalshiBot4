@@ -419,3 +419,164 @@ def test_payload_to_hourly_frame_preserves_nan_for_missing_vars():
     )
     assert len(df) == 24
     assert df["nonexistent_variable"].isna().all()
+
+
+# ---------------------------------------------------------------------------
+# 8. FIX-STAGE2-MICRO-V2: per-station UTC hour slices
+# ---------------------------------------------------------------------------
+
+
+from scripts.backtest.backfill_microclimate import (  # noqa: E402
+    _STATION_HOUR_SLICES,
+    extract_hour_slices,
+)
+
+
+def _hourly_frame_with_offset(days: int, utc_offset_seconds: int) -> pd.DataFrame:
+    """Build a local-tz hourly frame whose values encode the local hour.
+
+    Each row's ``hour_signal`` is the local hour (0–23) so we can verify
+    that the UTC-hour selector picks the right rows after offsetting.
+    """
+    hours = days * 24
+    idx = pd.date_range("2024-08-01T00:00", periods=hours, freq="h")
+    df = pd.DataFrame(
+        {
+            "wind_direction_925hpa": [50.0 + (i % 24) for i in range(hours)],
+            "wind_speed_925hpa": [3.0 + 0.1 * (i % 24) for i in range(hours)],
+            "temperature_2m": [20.0 + (i % 24) for i in range(hours)],
+            "soil_temperature_0cm": [10.0 + (i % 24) for i in range(hours)],
+        },
+        index=idx,
+    )
+    df.attrs["utc_offset_seconds"] = utc_offset_seconds
+    return df
+
+
+def test_extract_hour_slices_picks_correct_utc_hour():
+    # Chicago is UTC-5 in summer (CDT). Local hour 14 == UTC hour 19.
+    df = _hourly_frame_with_offset(days=3, utc_offset_seconds=-5 * 3600)
+    out = extract_hour_slices(
+        df,
+        ["wind_direction_925hpa", "wind_speed_925hpa"],
+        hours_utc=[19],
+    )
+    # One row per local calendar day (3 days).
+    assert len(out) == 3
+    # Columns are renamed.
+    assert list(out.columns) == [
+        "wind_direction_925hpa_h19",
+        "wind_speed_925hpa_h19",
+    ]
+    # 19 UTC = 14 local. The values encode local-hour, so should be 50+14=64.
+    assert out.iloc[0]["wind_direction_925hpa_h19"] == 64.0
+    # 14 local hour: 3 + 0.1*14 = 4.4
+    assert math.isclose(out.iloc[0]["wind_speed_925hpa_h19"], 4.4, abs_tol=1e-9)
+
+
+def test_extract_hour_slices_multiple_hours_join_outer():
+    df = _hourly_frame_with_offset(days=2, utc_offset_seconds=-5 * 3600)
+    out = extract_hour_slices(
+        df,
+        ["temperature_2m"],
+        hours_utc=[9, 19],
+    )
+    # h09 UTC = 04 local: 20+4 = 24.0; h19 UTC = 14 local: 20+14 = 34.0
+    assert "temperature_2m_h09" in out.columns
+    assert "temperature_2m_h19" in out.columns
+    assert out.iloc[0]["temperature_2m_h09"] == 24.0
+    assert out.iloc[0]["temperature_2m_h19"] == 34.0
+
+
+def test_extract_hour_slices_empty_input_returns_empty():
+    out = extract_hour_slices(pd.DataFrame(), ["temperature_2m"], [19])
+    assert out.empty
+
+
+def test_extract_hour_slices_no_matching_hour_returns_empty():
+    df = _hourly_frame_with_offset(days=1, utc_offset_seconds=0)
+    # Only 24 hours; hour 99 will never match.
+    out = extract_hour_slices(df, ["temperature_2m"], [99])
+    assert out.empty
+
+
+def test_station_hour_slices_covers_all_overlap_cities():
+    # Sanity: every Stage-2 overlap city has a configured hour slice list.
+    expected = {"KMDW", "KDEN", "KLAX", "KMIA", "KNYC"}
+    assert expected.issubset(set(_STATION_HOUR_SLICES.keys()))
+    # All values are non-empty lists of valid UTC hours.
+    for st, hours in _STATION_HOUR_SLICES.items():
+        assert len(hours) >= 1
+        for h in hours:
+            assert 0 <= int(h) <= 23
+
+
+def _kmdw_payload(days: int = 2) -> dict[str, Any]:
+    """Synthetic KMDW payload (Chicago, UTC-5 summer) where each variable's
+    value at any hour equals (constant + local_hour). Lets tests verify
+    UTC-hour slicing picked the right index.
+    """
+    hours = days * 24
+    times = pd.date_range("2024-08-01T00:00", periods=hours, freq="h")
+    return {
+        "latitude": 41.79,
+        "longitude": -87.75,
+        "timezone": "America/Chicago",
+        "utc_offset_seconds": -5 * 3600,
+        "hourly": {
+            "time": [t.strftime("%Y-%m-%dT%H:%M") for t in times],
+            "wind_direction_925hpa": [50.0 + (i % 24) for i in range(hours)],
+            "wind_speed_925hpa": [3.0 + 0.1 * (i % 24) for i in range(hours)],
+            "temperature_2m": [20.0 + (i % 24) for i in range(hours)],
+            "soil_temperature_0_to_10cm": [10.0 + (i % 24) for i in range(hours)],
+        },
+    }
+
+
+def test_backfill_microclimate_emits_hour_columns_for_kmdw(tmp_path):
+    """End-to-end: fixture path produces ``{var}_h{HH}`` columns alongside
+    daily aggregates and writes them to the partitioned parquet tree."""
+    results = backfill_microclimate(
+        stations=["KMDW"],
+        start="2024-08-01",
+        end="2024-08-02",
+        output_root=tmp_path,
+        fixture_payloads={"KMDW": _kmdw_payload(days=2)},
+        sleep_fn=lambda *_: None,
+    )
+    assert "KMDW" in results
+    df = results["KMDW"]
+    # Daily aggregate columns still present.
+    for var in ["wind_direction_925hpa", "wind_speed_925hpa",
+                "temperature_2m", "soil_temperature_0cm"]:
+        assert var in df.columns, f"missing daily column {var}"
+    # Hour-specific columns present at the configured hours [9, 19].
+    for var in ["wind_direction_925hpa", "wind_speed_925hpa",
+                "temperature_2m", "soil_temperature_0cm"]:
+        for h in (9, 19):
+            col = f"{var}_h{h:02d}"
+            assert col in df.columns, f"missing hour column {col}"
+    # h19 UTC = 14 local; temperature value at local hour 14 = 20+14 = 34.0
+    assert df.iloc[0]["temperature_2m_h19"] == 34.0
+    # h09 UTC = 04 local; temperature value at local hour 4 = 20+4 = 24.0
+    assert df.iloc[0]["temperature_2m_h09"] == 24.0
+
+
+def test_fetch_station_microclimate_emits_hour_columns(monkeypatch):
+    """Live-fetch path (mocked session) also produces hour-specific columns."""
+    monkeypatch.setenv("OPEN_METEO_API_KEY", "pro-key")
+    session = _FakeSession(_kmdw_payload(days=2))
+    df = fetch_station_microclimate(
+        "KMDW",
+        start="2024-08-01",
+        end="2024-08-02",
+        model="gfs_seamless",
+        api_key="pro-key",
+        session=session,
+    )
+    assert not df.empty
+    # h19 column for KMDW lake-breeze inputs.
+    assert "wind_direction_925hpa_h19" in df.columns
+    assert "wind_speed_925hpa_h19" in df.columns
+    # h09 column for daily-min features.
+    assert "wind_direction_925hpa_h09" in df.columns

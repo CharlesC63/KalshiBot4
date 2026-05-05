@@ -109,8 +109,28 @@ DERIVED: dict[str, Callable[..., np.ndarray]] = {
     ),
 }
 
+# FIX-STAGE2-VAR-FEATURES (PHASE_C1): KMIA variance modulators per A2 §6.
+# cape_norm: convective regime widens both tmax and tmin spread (uncertain
+# evaporative cooling timing). wind_speed_10m: stronger synoptic flow erodes
+# UHI and tightens nocturnal spread.
+VAR_FEATURE_ORDER: list[str] = [
+    "cape_norm",
+    "wind_speed_10m",
+]
+
+VAR_DERIVED: dict[str, Callable[..., np.ndarray]] = {
+    "cape_norm": lambda d: cape_norm(d["cape"]),
+    "wind_speed_10m": lambda d: np.asarray(d["wind_speed_10m"], dtype=np.float64),
+}
+
 
 def build_covariates(feature_data: dict[str, np.ndarray]) -> np.ndarray:
     """Assemble covariate matrix in FEATURE_ORDER from raw Open-Meteo data."""
     cols = [DERIVED[name](feature_data) for name in FEATURE_ORDER]
+    return np.column_stack(cols)
+
+
+def build_var_covariates(feature_data: dict[str, np.ndarray]) -> np.ndarray:
+    """Variance-equation covariate matrix (PHASE_C1)."""
+    cols = [VAR_DERIVED[name](feature_data) for name in VAR_FEATURE_ORDER]
     return np.column_stack(cols)
