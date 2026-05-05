@@ -267,21 +267,87 @@ def run_stage_2(
 
     # FIX-STAGE2-MICRO (2026-05-04): Fix #2 REVERTED — see run_stage_1 above.
     # Keeping Fix #1 (hour_utc injection in _slice_feature_data) only.
+    # FIX-STAGE2-EXP1 (2026-05-04): pure-L2 ridge on extra_mu coefficients.
+    # Tunable via STAGE2_LAM_EXTRA_L2 env var (default 0.0 = legacy off).
+    # FIX-STAGE2-SIGMA-BLOWUP (2026-05-04): STAGE2_COLD_START_FACTOR default
+    # was 1.0 — that re-enabled the same regression run_stage_1 reverted
+    # (var_intercept shrunk toward var_prior=10.0, sigma_cal 1.56 → 3.38).
+    # Default now 0.0 to match Stage 1 behaviour. Phase 3 control vs jointEN
+    # vs EXP1 all clustered −16 to −18% precisely because of this.
+    import os as _os
+    from kalshibot4.shared.calibration.v2.seasonal import SeasonalEMOSConfig as _S2Cfg
+    _stage2_cfg = _S2Cfg(
+        lam_extra_l2=float(_os.environ.get("STAGE2_LAM_EXTRA_L2", "0.0")),
+        no_old_coefs_factor=float(_os.environ.get("STAGE2_COLD_START_FACTOR", "0.0")),
+    )
 
-    try:
-        params = fit_microclimate(
-            ensemble_mean=train["ensemble_mean"].values,
-            ensemble_std=train["ensemble_std"].values,
-            doy=_date_to_doy(train["date"]),
-            observations=train["obs"].values,
-            station=station,
-            feature_data=train_feature_data,
-            target=target_str,
+    # FIX-STAGE2-REGIME-C2 (PHASE_C2, 2026-05-05): env-gated regime-conditional
+    # EMOS branch. When STAGE2_REGIME_GATE=1 and the station has a classifier
+    # (KDEN/KLAX/KMDW/KNYC/KMIA), we fit one EMOS per regime label and dispatch
+    # at predict time. Falls back to single-fit when:
+    #   - the station has no classifier, OR
+    #   - feature_data is missing, OR
+    #   - the minority regime is < 40% / < 30 samples (PHASE_B §3 guard).
+    use_regime_gate = _os.environ.get("STAGE2_REGIME_GATE", "0") == "1"
+    train_regime_labels = None
+    if use_regime_gate and train_feature_data is not None:
+        from kalshibot4.shared.calibration.v2.regimes import (
+            compute_regime_labels,
+            regime_split_is_viable,
+            fit_per_regime,
+            predict_per_regime,
         )
-    except ValueError as exc:
-        logger.warning("Stage 2 fit failed: {}; using identity params.", exc)
-        from kalshibot4.shared.models import EMOSParamsV2
-        params = EMOSParamsV2()
+        train_regime_labels = compute_regime_labels(
+            station, target_str, train_feature_data
+        )
+        if train_regime_labels is None:
+            logger.info(
+                "Stage 2 regime gate: {} has no classifier; using single fit.",
+                station,
+            )
+            use_regime_gate = False
+        elif not regime_split_is_viable(train_regime_labels):
+            logger.info(
+                "Stage 2 regime gate: {} train regime split not viable "
+                "(< 40% minority or < 30 samples); using single fit.",
+                station,
+            )
+            use_regime_gate = False
+
+    if use_regime_gate:
+        try:
+            params_by_regime = fit_per_regime(
+                ensemble_mean=train["ensemble_mean"].values,
+                ensemble_std=train["ensemble_std"].values,
+                doy=_date_to_doy(train["date"]),
+                observations=train["obs"].values,
+                regime_labels=train_regime_labels,
+                station=station,
+                target=target_str,
+                feature_data=train_feature_data,
+                config=_stage2_cfg,
+            )
+        except ValueError as exc:
+            logger.warning("Stage 2 regime-gated fit failed: {}; falling back.", exc)
+            params_by_regime = None
+            use_regime_gate = False
+
+    if not use_regime_gate:
+        try:
+            params = fit_microclimate(
+                ensemble_mean=train["ensemble_mean"].values,
+                ensemble_std=train["ensemble_std"].values,
+                doy=_date_to_doy(train["date"]),
+                observations=train["obs"].values,
+                station=station,
+                feature_data=train_feature_data,
+                target=target_str,
+                config=_stage2_cfg,
+            )
+        except ValueError as exc:
+            logger.warning("Stage 2 fit failed: {}; using identity params.", exc)
+            from kalshibot4.shared.models import EMOSParamsV2
+            params = EMOSParamsV2()
 
     mus, sigmas = [], []
     test_doy = _date_to_doy(test["date"])
@@ -298,12 +364,36 @@ def run_stage_2(
         per_row: dict[str, np.ndarray] | None = None
         if test_feature_data is not None:
             per_row = {k: v[i : i + 1] for k, v in test_feature_data.items()}
-        mu, sigma = predict_microclimate(
-            float(mu_e), float(sig_e), int(doy_i), params, feature_data=per_row
-        )
+        if use_regime_gate:
+            # Build a metar_state dict from the per-row covariates and dispatch.
+            metar_state = {
+                k: float(v[i])
+                for k, v in (test_feature_data or {}).items()
+            }
+            metar_state["target"] = target_str
+            mu, sigma, _regime = predict_per_regime(
+                ensemble_mean=float(mu_e),
+                ensemble_std=float(sig_e),
+                doy=int(doy_i),
+                metar_state=metar_state,
+                params_by_regime=params_by_regime,
+                station=station,
+                feature_data=per_row,
+            )
+        else:
+            mu, sigma = predict_microclimate(
+                float(mu_e), float(sig_e), int(doy_i), params, feature_data=per_row
+            )
         mus.append(mu)
         sigmas.append(sigma)
-    family = getattr(params, "distribution_family", "gaussian") or "gaussian"
+
+    if use_regime_gate:
+        # Use the pooled fallback's family for the row metadata (all per-regime
+        # fits share the same distribution family in the current implementation).
+        family_params = params_by_regime.get("_pooled")
+        family = getattr(family_params, "distribution_family", "gaussian") or "gaussian"
+    else:
+        family = getattr(params, "distribution_family", "gaussian") or "gaussian"
     return np.array(mus), np.array(sigmas), family
 
 

@@ -115,6 +115,21 @@ DERIVED: dict[str, Callable[..., np.ndarray]] = {
     "onshore_component": lambda d: onshore_component(d["wind_direction_850hpa"]),
 }
 
+# FIX-STAGE2-VAR-FEATURES (PHASE_C1, 2026-05-05): per-station variance-equation
+# covariates. KNYC heuristic per Allen et al. 2019 RDNGR + UHI literature
+# (Founda 2017): cloud cover and wind speed at the target hour modulate
+# tmax/tmin spread. Cloudy days have tighter daytime spread; calm clear nights
+# have wider tmin spread (radiative-cooling regime).
+VAR_FEATURE_ORDER: list[str] = [
+    "cloud_cover_frac",
+    "wind_speed_10m",
+]
+
+VAR_DERIVED: dict[str, Callable[..., np.ndarray]] = {
+    "cloud_cover_frac": lambda d: cloud_cover_frac(d["cloud_cover"]),
+    "wind_speed_10m": lambda d: np.asarray(d["wind_speed_10m"], dtype=np.float64),
+}
+
 
 def build_covariates(feature_data: dict[str, np.ndarray]) -> np.ndarray:
     """Assemble covariate matrix in FEATURE_ORDER from raw Open-Meteo data.
@@ -126,4 +141,10 @@ def build_covariates(feature_data: dict[str, np.ndarray]) -> np.ndarray:
         Matrix of shape (N, len(FEATURE_ORDER)).
     """
     cols = [DERIVED[name](feature_data) for name in FEATURE_ORDER]
+    return np.column_stack(cols)
+
+
+def build_var_covariates(feature_data: dict[str, np.ndarray]) -> np.ndarray:
+    """Variance-equation covariate matrix (PHASE_C1)."""
+    cols = [VAR_DERIVED[name](feature_data) for name in VAR_FEATURE_ORDER]
     return np.column_stack(cols)

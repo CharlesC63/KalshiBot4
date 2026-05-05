@@ -83,4 +83,39 @@ def build_station_covariates(
     return mod.build_covariates(feature_data)
 
 
+# FIX-STAGE2-VAR-FEATURES (PHASE_C1, 2026-05-05): expose per-station
+# variance-equation covariates for log(sigma) modulation.
+def get_var_feature_names(station: str) -> list[str]:
+    """Return the ordered variance-covariate names for a station, or []."""
+    mod = get_feature_module(station)
+    if mod is None:
+        return []
+    return list(getattr(mod, "VAR_FEATURE_ORDER", []))
+
+
+def build_station_var_covariates(
+    station: str,
+    feature_data: dict[str, np.ndarray],
+) -> np.ndarray | None:
+    """Build the variance-equation covariate matrix for a station.
+
+    Returns ``None`` if the station has no VAR_FEATURE_ORDER defined or if
+    its module is the seasonal-only fallback. Used by EMOS log-sigma model.
+
+    Args:
+        station: ICAO identifier.
+        feature_data: Dict mapping Open-Meteo variable name → numpy array.
+
+    Returns:
+        Matrix of shape (N, K_var), or ``None``.
+    """
+    mod = get_feature_module(station)
+    if mod is None:
+        return None
+    builder = getattr(mod, "build_var_covariates", None)
+    if builder is None:
+        return None
+    return builder(feature_data)
+
+
 OVERLAP_CITIES: list[str] = sorted(_REGISTRY.keys())

@@ -221,6 +221,10 @@ class SeasonalEMOSConfig:
     # FIX-STAGE2-MICRO: cold-start ridge factor. See module-level constant.
     no_old_coefs_factor: float = _FIX_STAGE2_MICRO_COLD_START_DEFAULT
     var_prior: tuple[float, float, float, float] = _FIX_V2_PRIORS_VAR_PRIOR_DEFAULT
+    # FIX-STAGE2-EXP1 (2026-05-04): pure-L2 ridge on extra_mu coefficients
+    # only (NOT applied to legacy 6 mean params or extra_var). Prevents the
+    # microclimate extras from absorbing noise on small folds. 0 disables.
+    lam_extra_l2: float = 0.0
 
 
 def _make_objective(
@@ -232,6 +236,7 @@ def _make_objective(
     lam_var: float = 0.0,                            # FIX-V2-PRIORS
     lam_mu_seasonal: float = 0.0,                    # FIX-V2-PRIORS
     var_prior: np.ndarray | None = None,             # FIX-V2-PRIORS
+    lam_extra_l2: float = 0.0,                       # FIX-STAGE2-EXP1
 ) -> object:
     """Return objective closure for L-BFGS-B (mean CRPS + optional ridges).
 
@@ -281,6 +286,11 @@ def _make_objective(
         if lam_mu_seasonal > 0.0:                    # FIX-V2-PRIORS
             seasonal_terms = beta * seasonal_mask
             loss += float(lam_mu_seasonal) * float(np.dot(seasonal_terms, seasonal_terms))
+        if lam_extra_l2 > 0.0 and n_mu > 6:           # FIX-STAGE2-EXP1
+            # L2 penalty applied ONLY to extra_mu columns (indices [6:n_mu]).
+            # Legacy 6 params (intercept, mu_slope, harmonics) untouched.
+            extra_terms = beta[6:]
+            loss += float(lam_extra_l2) * float(np.dot(extra_terms, extra_terms))
         return loss
 
     return objective
@@ -386,6 +396,7 @@ def fit_seasonal(
         lam_var=lam_var_eff,                          # FIX-V2-PRIORS adaptive
         lam_mu_seasonal=config.lam_mu_seasonal,       # FIX-V2-PRIORS
         var_prior=np.asarray(config.var_prior, dtype=np.float64),  # FIX-V2-PRIORS
+        lam_extra_l2=config.lam_extra_l2,             # FIX-STAGE2-EXP1
     )
 
     result = minimize(

@@ -30,6 +30,9 @@ from loguru import logger
 
 from kalshibot4.shared.calibration.emos import predict
 from kalshibot4.shared.calibration.v2.predict import predict_v2
+from kalshibot4.shared.ingestion.microclimate_client import (
+    OpenMeteoMicroclimateClient,
+)
 from kalshibot4.shared.metrics.prometheus import (
     INGESTION_STALE_SECONDS,
     record_error,
@@ -137,23 +140,78 @@ def _load_params(
     return EMOSParams(station=station, target=target)
 
 
+# Module-level singleton: one client per process. ``predict_v2`` calls are
+# rare enough (one per station/target/cycle) that a shared client + Redis
+# cache is the right granularity.
+_microclimate_client_singleton: OpenMeteoMicroclimateClient | None = None
+
+
+def _get_microclimate_client(rc: RedisClient) -> OpenMeteoMicroclimateClient:
+    """Lazy-init module-level client, parameterised on a Redis client."""
+    global _microclimate_client_singleton
+    if _microclimate_client_singleton is None:
+        _microclimate_client_singleton = OpenMeteoMicroclimateClient(
+            redis_client=rc
+        )
+    return _microclimate_client_singleton
+
+
+def _maybe_load_feature_data(
+    rc: RedisClient,
+    station: str,
+    valid_date: str,
+    params_v2: EMOSParamsV2,
+) -> dict | None:
+    """Fetch microclimate features when the params expect them.
+
+    Returns the ``feature_data`` dict for ``predict_v2(...)`` when the params
+    encode any ``extra_mu_*`` / ``extra_var_*`` coefficients (signalling a
+    Stage 2 microclimate fit). Otherwise returns None — Stage 1 seasonal
+    fits don't need covariates.
+    """
+    coefs = getattr(params_v2, "coefficients", None) or {}
+    has_extras = any(
+        k.startswith("extra_mu_") or k.startswith("extra_var_") for k in coefs
+    )
+    if not has_extras:
+        return None
+    try:
+        client = _get_microclimate_client(rc)
+        return client.get_feature_data(station, valid_date)
+    except Exception as exc:
+        logger.warning(
+            "microclimate fetch failed for {}/{}: {} — Stage 2 will fall "
+            "back to seasonal-only via predict_v2 internal guard",
+            station, valid_date, exc,
+        )
+        record_error(agent="ingestion", source="openmeteo")
+        return None
+
+
 def _predict_one(
     rc: RedisClient,
     s3: S3Client | None,
     key: EnsembleKey,
     percentiles: EnsemblePercentiles,
 ) -> CalibratedForecast:
-    # Prefer v2 params (v0.3 frozen Stage 1 seasonal EMOS). If the v2
-    # lookup misses in both Redis and S3, fall back to the v1 path so a
-    # missing / unrolled-out v2 blob never bricks ingestion.
+    # Prefer v2 params (v0.3 frozen Stage 1 seasonal EMOS, or Stage 2
+    # microclimate per Phase E winner). If v2 lookup misses in both Redis
+    # and S3, fall back to v1.
     params_v2 = _load_params_v2(rc, s3, key.station, key.target)
     if params_v2 is not None:
-        logger.debug(f"EMOS predict {key.station}/{key.target}: using v2 params")
+        feature_data = _maybe_load_feature_data(
+            rc, key.station, key.valid_date, params_v2
+        )
+        logger.debug(
+            f"EMOS predict {key.station}/{key.target}: v2 params "
+            f"(microclimate={'yes' if feature_data is not None else 'no'})"
+        )
         forecast = predict_v2(
             ensemble_mean=percentiles.mean,
             ensemble_std=percentiles.std,
             doy=_doy_from_valid_date(key.valid_date),
             params=params_v2,
+            feature_data=feature_data,
         )
     else:
         params = _load_params(rc, s3, key.station, key.target)
