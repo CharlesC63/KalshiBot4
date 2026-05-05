@@ -198,27 +198,36 @@ def _slice_feature_data(
         _STATION_TARGET_HOUR.get(station_upper, {}).get(target_lower)
     )
 
+    # FIX-STAGE2-JOINT-EN (2026-05-04): joint-pool feature schema. Always
+    # populate the daily-mean key under the canonical Open-Meteo name; in
+    # addition, when the hour-specific column exists and is finite, also
+    # populate ``{var}__h`` so :func:`build_station_covariates` builds a
+    # doubled covariate matrix (daily-mean block || hourly-slice block).
+    # The elastic-net penalty in seasonal.fit_seasonal weights / sparsifies
+    # the redundant pair. Falls back to daily-only when no hour column is
+    # present (legacy parquet, backwards compatible).
     out: dict[str, np.ndarray] = {}
     for var in variables:
-        # Prefer the hour-specific column if present and target_hour is set.
-        hour_col = f"{var}_h{target_hour:02d}" if target_hour is not None else None
-        if hour_col and hour_col in sliced.columns:
-            arr = np.asarray(sliced[hour_col].values, dtype=np.float64)
-            if np.any(np.isnan(arr)):
-                # Fall through to daily mean — hour-slice may be missing for
-                # one timestamp due to API gap. Use daily mean as a fallback.
-                pass
-            else:
-                out[var] = arr
-                continue
         if var not in sliced.columns:
             return None
-        arr = np.asarray(sliced[var].values, dtype=np.float64)
-        if np.any(np.isnan(arr)):
+        daily_arr = np.asarray(sliced[var].values, dtype=np.float64)
+        if np.any(np.isnan(daily_arr)):
             return None
-        out[var] = arr
+        out[var] = daily_arr
+        hour_col = f"{var}_h{target_hour:02d}" if target_hour is not None else None
+        if hour_col and hour_col in sliced.columns:
+            hourly_arr = np.asarray(sliced[hour_col].values, dtype=np.float64)
+            if not np.any(np.isnan(hourly_arr)):
+                out[f"{var}__h"] = hourly_arr
+            # else: silently drop the hourly side; the daily-mean block
+            # still contributes a valid covariate column.
 
     # Inject ``hour_utc`` matching the variable substitution above.
+    # In joint-pool mode, both blocks read the same ``hour_utc``: this is
+    # correct for the hourly block (the hour we're forecasting), and the
+    # daily-mean block's ``time_gate`` only fires on KMDW for max targets
+    # — leaving daily-mean lake_breeze_probability == 0 for non-target
+    # hours, which is the legacy behaviour.
     n = len(requested)
     if target_hour is not None:
         out["hour_utc"] = np.full(n, float(target_hour), dtype=np.float64)
@@ -267,6 +276,16 @@ def run_stage_2(
 
     # FIX-STAGE2-MICRO (2026-05-04): Fix #2 REVERTED — see run_stage_1 above.
     # Keeping Fix #1 (hour_utc injection in _slice_feature_data) only.
+    # FIX-STAGE2-JOINT-EN (2026-05-04): joint-pool covariates (daily-mean +
+    # hourly slice) under elastic-net on extras. Tunable via env vars so
+    # the backtest harness can sweep λ without code changes.
+    import os as _os
+    from kalshibot4.shared.calibration.v2.seasonal import SeasonalEMOSConfig as _S2Cfg
+    _stage2_cfg = _S2Cfg(
+        lam_extra_l1=float(_os.environ.get("STAGE2_LAM_EXTRA_L1", "0.05")),
+        lam_extra_l2=float(_os.environ.get("STAGE2_LAM_EXTRA_L2", "0.10")),
+        no_old_coefs_factor=float(_os.environ.get("STAGE2_COLD_START_FACTOR", "1.0")),
+    )
 
     try:
         params = fit_microclimate(
@@ -277,6 +296,7 @@ def run_stage_2(
             station=station,
             feature_data=train_feature_data,
             target=target_str,
+            config=_stage2_cfg,
         )
     except ValueError as exc:
         logger.warning("Stage 2 fit failed: {}; using identity params.", exc)

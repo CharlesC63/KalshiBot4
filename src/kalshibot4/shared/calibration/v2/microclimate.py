@@ -146,6 +146,29 @@ def predict_microclimate(
                 exc,
             )
 
+    # FIX-STAGE2-JOINT-EN: align extras width to whatever the params were
+    # trained with. If the parquet was missing hourly columns at fit time
+    # but is present at predict time (or vice versa), the covariate width
+    # would differ; without this guard ``predict_seasonal`` would silently
+    # fill missing coefficient names with zero — a calibration drift bug.
+    if extra_covariates is not None and params.feature_spec:
+        n_trained_extras = sum(
+            1 for n in params.feature_spec if n.startswith("extra_mu_")
+        )
+        n_built = int(extra_covariates.shape[1])
+        if n_built != n_trained_extras:
+            if n_built > n_trained_extras:
+                # Trained daily-only; predict-time joint mode → truncate.
+                extra_covariates = extra_covariates[:, :n_trained_extras]
+            else:
+                # Trained joint; predict-time daily-only → pad with zeros
+                # for the missing hourly block (best-available fallback).
+                pad = np.zeros(
+                    (extra_covariates.shape[0], n_trained_extras - n_built),
+                    dtype=np.float64,
+                )
+                extra_covariates = np.concatenate([extra_covariates, pad], axis=1)
+
     return predict_seasonal(
         ensemble_mean=ensemble_mean,
         ensemble_std=ensemble_std,

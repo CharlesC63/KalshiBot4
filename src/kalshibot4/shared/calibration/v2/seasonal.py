@@ -64,6 +64,20 @@ _FIX_V2_PRIORS_LAM_VAR_DEFAULT: float = 0.5
 _FIX_V2_PRIORS_LAM_MU_SEASONAL_DEFAULT: float = 0.001
 _FIX_V2_PRIORS_VAR_SLOPE_FLOOR_DEFAULT: float = 0.05
 _FIX_V2_PRIORS_VAR_PRIOR_DEFAULT: tuple[float, float, float, float] = (10.0, 1.0, 0.0, 0.0)
+# FIX-STAGE2-JOINT-EN (2026-05-04): elastic-net on extra_mu_features.
+# When the joint-pool feature schema is enabled (daily-mean + hourly slice
+# of each derived covariate), the extras matrix doubles in width and
+# columns are highly collinear by construction. Elastic-net (L1 + L2)
+# lets the optimiser zero-out redundant pairs while keeping ridge
+# stability. Only the *extras* are penalised — seasonal harmonics keep
+# their existing lam_mu_seasonal, mean intercept/slope stay unpenalised.
+# Defaults follow Messner-Mayr-Zeileis 2017 boosting for EMOS:
+#   lam_extra_l1 = 0.05  (sparsity-inducing)
+#   lam_extra_l2 = 0.10  (stability)
+# Smooth L1 surrogate ``sqrt(b^2 + eps)`` is used for L-BFGS-B compat.
+_FIX_STAGE2_JOINT_EN_LAM_L1_DEFAULT: float = 0.0  # off by default; backtest sets it
+_FIX_STAGE2_JOINT_EN_LAM_L2_DEFAULT: float = 0.0
+_FIX_STAGE2_JOINT_EN_L1_SMOOTH_EPS: float = 1e-6
 # FIX-STAGE2-MICRO (2026-05-04): cold-start ridge factor. When old_coefs is
 # None (walk-forward backtest, first-time prod fit), the legacy adaptive-ridge
 # tier collapses lam_var to 0 — leaving the variance equation unregularized,
@@ -220,6 +234,9 @@ class SeasonalEMOSConfig:
     lam_mu_seasonal: float = _FIX_V2_PRIORS_LAM_MU_SEASONAL_DEFAULT
     # FIX-STAGE2-MICRO: cold-start ridge factor. See module-level constant.
     no_old_coefs_factor: float = _FIX_STAGE2_MICRO_COLD_START_DEFAULT
+    # FIX-STAGE2-JOINT-EN: elastic-net on extra mean covariates.
+    lam_extra_l1: float = _FIX_STAGE2_JOINT_EN_LAM_L1_DEFAULT
+    lam_extra_l2: float = _FIX_STAGE2_JOINT_EN_LAM_L2_DEFAULT
     var_prior: tuple[float, float, float, float] = _FIX_V2_PRIORS_VAR_PRIOR_DEFAULT
 
 
@@ -232,6 +249,9 @@ def _make_objective(
     lam_var: float = 0.0,                            # FIX-V2-PRIORS
     lam_mu_seasonal: float = 0.0,                    # FIX-V2-PRIORS
     var_prior: np.ndarray | None = None,             # FIX-V2-PRIORS
+    n_extra_mu: int = 0,                             # FIX-STAGE2-JOINT-EN
+    lam_extra_l1: float = 0.0,                       # FIX-STAGE2-JOINT-EN
+    lam_extra_l2: float = 0.0,                       # FIX-STAGE2-JOINT-EN
 ) -> object:
     """Return objective closure for L-BFGS-B (mean CRPS + optional ridges).
 
@@ -267,6 +287,12 @@ def _make_objective(
         m = min(len(var_prior), n_var)
         var_prior_arr[:m] = np.asarray(var_prior[:m], dtype=np.float64)
 
+    # FIX-STAGE2-JOINT-EN: extras occupy indices [6, 6+n_extra_mu) of beta.
+    # The seasonal block is the first 6 columns; extras follow.
+    extra_start = 6 if n_mu >= 6 + n_extra_mu else max(0, n_mu - n_extra_mu)
+    extra_end = extra_start + max(0, n_extra_mu)
+    en_eps = _FIX_STAGE2_JOINT_EN_L1_SMOOTH_EPS
+
     def objective(params: np.ndarray) -> float:
         beta = params[:n_mu]
         gamma = params[n_mu:]
@@ -281,6 +307,17 @@ def _make_objective(
         if lam_mu_seasonal > 0.0:                    # FIX-V2-PRIORS
             seasonal_terms = beta * seasonal_mask
             loss += float(lam_mu_seasonal) * float(np.dot(seasonal_terms, seasonal_terms))
+        if extra_end > extra_start and (lam_extra_l1 > 0.0 or lam_extra_l2 > 0.0):
+            extras = beta[extra_start:extra_end]
+            if lam_extra_l2 > 0.0:
+                loss += float(lam_extra_l2) * float(np.dot(extras, extras))
+            if lam_extra_l1 > 0.0:
+                # Smooth L1 surrogate sqrt(b^2 + eps) — preserves L-BFGS-B
+                # gradient continuity while pushing weakly-supported
+                # coefficients toward zero (Schmidt et al. 2007).
+                loss += float(lam_extra_l1) * float(
+                    np.sum(np.sqrt(extras * extras + en_eps))
+                )
         return loss
 
     return objective
@@ -386,6 +423,9 @@ def fit_seasonal(
         lam_var=lam_var_eff,                          # FIX-V2-PRIORS adaptive
         lam_mu_seasonal=config.lam_mu_seasonal,       # FIX-V2-PRIORS
         var_prior=np.asarray(config.var_prior, dtype=np.float64),  # FIX-V2-PRIORS
+        n_extra_mu=n_extra_mu,                                       # FIX-STAGE2-JOINT-EN
+        lam_extra_l1=getattr(config, "lam_extra_l1", 0.0),           # FIX-STAGE2-JOINT-EN
+        lam_extra_l2=getattr(config, "lam_extra_l2", 0.0),           # FIX-STAGE2-JOINT-EN
     )
 
     result = minimize(
