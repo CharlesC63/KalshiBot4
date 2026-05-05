@@ -140,6 +140,18 @@ def load_microclimate_for_station(
     return df
 
 
+# FIX-STAGE2-MICRO-V2 (2026-05-04): per-station UTC hour for each target.
+# Must match _STATION_HOUR_SLICES in scripts/backtest/backfill_microclimate.py.
+# Daily-MAX uses afternoon-peak hour; daily-MIN uses pre-dawn hour.
+_STATION_TARGET_HOUR: dict[str, dict[str, int]] = {
+    "KMDW": {"max": 19, "min": 9},
+    "KDEN": {"max": 21, "min": 9},
+    "KLAX": {"max": 21, "min": 9},
+    "KMIA": {"max": 19, "min": 9},
+    "KNYC": {"max": 19, "min": 9},
+}
+
+
 def _slice_feature_data(
     station: str,
     mc_df: pd.DataFrame | None,
@@ -153,18 +165,16 @@ def _slice_feature_data(
     ``None`` case triggers the existing seasonal-only fallback inside
     ``fit_microclimate``.
 
-    FIX-STAGE2-MICRO (2026-05-04): the microclimate parquet stores DAILY
-    aggregates only — there is no per-row ``hour_utc`` column. The KMDW
-    lake-breeze gate (``time_gate = (hour ∈ [18,21]) UTC``) was therefore
-    silently fed all-zeros and pinned ``lake_breeze_probability`` to 0 on
-    every row. Fix: synthesize ``hour_utc`` from the target type. For daily
-    MAX (afternoon peak ≈ 1-4 PM local Chicago = 18-21 UTC) we set hour=19,
-    so the time-gate fires whenever the wind/thermal/direction conditions
-    are right. For daily MIN (overnight low) we set hour=6 so the gate is
-    correctly off — lake breezes are an afternoon phenomenon. ``hour_utc``
-    is supplied alongside the raw Open-Meteo variables so KMDW's DERIVED
-    callable picks it up; other stations ignore it (their feature modules
-    don't reference it).
+    FIX-STAGE2-MICRO (2026-05-04): inject ``hour_utc`` so KMDW lake-breeze
+    gate (``time_gate = (hour ∈ [18,21]) UTC``) fires for daily MAX targets.
+
+    FIX-STAGE2-MICRO-V2 (2026-05-04): when the microclimate parquet contains
+    per-UTC-hour columns ``{var}_h{HH}`` (new schema from
+    ``backfill_microclimate.py``), substitute them for the daily-mean values.
+    This gives the feature modules the **actual** value at the target's
+    relevant hour rather than a 24-hour mean that washes out the diurnal
+    signal. Falls back to daily means for variables without an hour column
+    (backwards compatible with the legacy parquet).
     """
     from kalshibot4.shared.calibration.v2.features import get_open_meteo_variables
 
@@ -180,8 +190,27 @@ def _slice_feature_data(
         return None
 
     sliced = indexed.loc[requested]
+
+    # FIX-STAGE2-MICRO-V2: pick the target's hour for this station.
+    target_lower = str(target).lower()
+    station_upper = str(station).upper()
+    target_hour: int | None = (
+        _STATION_TARGET_HOUR.get(station_upper, {}).get(target_lower)
+    )
+
     out: dict[str, np.ndarray] = {}
     for var in variables:
+        # Prefer the hour-specific column if present and target_hour is set.
+        hour_col = f"{var}_h{target_hour:02d}" if target_hour is not None else None
+        if hour_col and hour_col in sliced.columns:
+            arr = np.asarray(sliced[hour_col].values, dtype=np.float64)
+            if np.any(np.isnan(arr)):
+                # Fall through to daily mean — hour-slice may be missing for
+                # one timestamp due to API gap. Use daily mean as a fallback.
+                pass
+            else:
+                out[var] = arr
+                continue
         if var not in sliced.columns:
             return None
         arr = np.asarray(sliced[var].values, dtype=np.float64)
@@ -189,12 +218,14 @@ def _slice_feature_data(
             return None
         out[var] = arr
 
-    # FIX-STAGE2-MICRO: inject target-conditional hour_utc for KMDW lake-breeze.
+    # Inject ``hour_utc`` matching the variable substitution above.
     n = len(requested)
-    if str(target).lower() == "max":
-        out["hour_utc"] = np.full(n, 19.0, dtype=np.float64)  # afternoon peak (UTC)
+    if target_hour is not None:
+        out["hour_utc"] = np.full(n, float(target_hour), dtype=np.float64)
+    elif target_lower == "max":
+        out["hour_utc"] = np.full(n, 19.0, dtype=np.float64)  # afternoon peak
     else:
-        out["hour_utc"] = np.full(n, 6.0, dtype=np.float64)   # overnight low (UTC)
+        out["hour_utc"] = np.full(n, 9.0, dtype=np.float64)   # pre-dawn
     return out
 
 
