@@ -478,6 +478,13 @@ def _run_isd_provider(
         if col not in daily.columns:
             daily[col] = pd.Series(dtype="object")
     daily = daily[OUTPUT_COLUMNS]
+    if daily.empty or daily["obs"].isna().all():
+        raise RuntimeError(
+            f"Provider 'isd' returned 0 usable obs rows for {start_d}..{end_d}. "
+            "Refusing to write empty parquet. The ISD year-file may not yet be "
+            "published for the requested year; check provider availability or "
+            "date range."
+        )
     daily.to_parquet(output, index=False)
     logger.info("Saved {} daily obs rows to {} (provider=isd)", len(daily), output)
     return daily
