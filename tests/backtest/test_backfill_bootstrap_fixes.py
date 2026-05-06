@@ -1,9 +1,10 @@
-"""Tests for upstream-bug fixes in backfill scripts (#108, #109, #112)."""
+"""Tests for upstream-bug fixes in backfill scripts (#108, #109, #111, #112)."""
 
 from __future__ import annotations
 
 import pathlib
 import sys
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -13,6 +14,7 @@ _REPO = pathlib.Path(__file__).parent.parent.parent
 sys.path.insert(0, str(_REPO))
 
 from scripts.backtest import backfill_obs  # noqa: E402
+from scripts.backtest.backfill_ensembles import backfill_ensembles  # noqa: E402
 from scripts.backtest.backfill_era5 import ensure_cdsapirc  # noqa: E402
 from scripts.backtest.backfill_gribstream_nbm import build_arg_parser  # noqa: E402
 
@@ -94,5 +96,21 @@ def test_obs_provider_hard_errors_on_zero_rows(
             end="2026-01-02",
             output=output,
             mapping_path=mapping,
+        )
+    assert not output.exists()
+
+
+def test_ensembles_horizon_guard_raises_for_archive_dates(tmp_path: Path) -> None:
+    """#111: ensemble provider must raise when end is older than horizon."""
+    output = tmp_path / "ens.parquet"
+    with pytest.raises(RuntimeError, match="gribstream_gefs"):
+        backfill_ensembles(
+            stations=["KNYC"],
+            start="2025-01-01",
+            end="2025-01-02",
+            output=output,
+            offline=False,
+            provider="ensemble",
+            now=date(2026, 5, 6),
         )
     assert not output.exists()

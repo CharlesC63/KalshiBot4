@@ -84,6 +84,7 @@ import json
 import os
 import sys
 import time
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -460,6 +461,9 @@ def _load_fixture(fixture: Path, stations: list[str]) -> dict[str, pd.DataFrame]
     raise ValueError(f"Unsupported fixture suffix {suffix!r}; use .json")
 
 
+ENSEMBLE_HORIZON_DAYS = 7
+
+
 def backfill_ensembles(
     stations: list[str],
     start: str,
@@ -471,6 +475,7 @@ def backfill_ensembles(
     api_key: str | None = None,
     use_checkpoint: bool = True,
     provider: str = PROVIDER_ENSEMBLE,
+    now: date | None = None,
 ) -> pd.DataFrame:
     """Fetch ensemble data for multiple stations and cache to Parquet.
 
@@ -487,6 +492,7 @@ def backfill_ensembles(
         raise ValueError(
             f"Unknown provider {provider!r}; expected one of {PROVIDERS}"
         )
+
     # Historical-forecast with a single model has no ensemble spread:
     # NaN is the honest signal; 0.0 would falsely claim zero spread.
     # With ≥2 models each model is one pseudo-member and std is real.
@@ -539,6 +545,21 @@ def backfill_ensembles(
         if use_checkpoint and checkpoint_exists(ckpt_dir, station, start, end):
             logger.info("Checkpoint present for {} {}→{}; skipping.", station, start, end)
             continue
+        # Live ensemble API only serves the most-recent ~7 days; archive-window
+        # requests silently return 0 rows. Refuse rather than write a sparse
+        # parquet — caller should switch to backfill_gribstream_gefs.
+        if provider == PROVIDER_ENSEMBLE:
+            today = now or date.today()
+            cutoff = today - timedelta(days=ENSEMBLE_HORIZON_DAYS)
+            end_d = pd.Timestamp(end).date()
+            if end_d < cutoff:
+                raise RuntimeError(
+                    f"Open-Meteo ensemble API does not return data for end={end} "
+                    f"(more than {ENSEMBLE_HORIZON_DAYS} days before wall-clock {today}). "
+                    "Use scripts/backtest/backfill_gribstream_gefs.py for "
+                    "historical ensemble fills, or pass "
+                    "--provider historical-forecast for the Open-Meteo archive."
+                )
         frame = fetch_station_members(
             station,
             start,
