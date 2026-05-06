@@ -760,9 +760,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", type=Path, required=True)
     p.add_argument(
         "--stations",
-        nargs="+",
+        type=lambda s: [t.strip().upper() for t in s.split(",") if t.strip()],
         default=list(STATION_COORDS.keys()),
-        help="Station IDs (defaults to all KB4 stations).",
+        help="Comma-separated station identifiers, e.g. KMIA,KNYC,KLAX",
     )
     p.add_argument(
         "--as-of",

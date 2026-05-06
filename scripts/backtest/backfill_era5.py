@@ -77,6 +77,7 @@ https://doi.org/10.24381/cds.adbb2d47
 from __future__ import annotations
 
 import argparse
+import os
 import time
 from collections.abc import Iterable
 from pathlib import Path
@@ -85,6 +86,24 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 from loguru import logger
+
+
+def ensure_cdsapirc() -> None:
+    """Bootstrap ~/.cdsapirc from CDS_API_URL/CDS_API_KEY env vars if absent.
+
+    cdsapi.Client() reads ~/.cdsapirc only — it does NOT honor env vars.
+    This shim writes the rc file once if env vars are set and the rc file
+    is missing. Safe no-op if rc already exists or env vars are unset.
+    """
+    rc = Path.home() / ".cdsapirc"
+    if rc.exists():
+        return
+    url = os.environ.get("CDS_API_URL")
+    key = os.environ.get("CDS_API_KEY")
+    if not (url and key):
+        return
+    rc.write_text(f"url: {url}\nkey: {key}\n")
+    rc.chmod(0o600)
 
 # ---------------------------------------------------------------------------
 # Station metadata (mirrors backfill_ensembles.py for consistency)
@@ -952,8 +971,6 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     stations = _parse_stations(args.stations)
 
     if args.provider == "open-meteo-archive":
-        import os
-
         api_key = os.environ.get("OPEN_METEO_API_KEY", "").strip()
         if not api_key:
             raise ValueError(
@@ -969,7 +986,8 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
             api_key=api_key,
         )
 
-    # Default CDS path — unchanged.
+    # Default CDS path — bootstrap ~/.cdsapirc from env if needed.
+    ensure_cdsapirc()
     return backfill_era5(
         stations=stations,
         start=args.start,
