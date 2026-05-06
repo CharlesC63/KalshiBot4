@@ -1,0 +1,97 @@
+# EMOS v1.5 walk-forward fold spec (Stage 5)
+#
+# Five rolling-origin folds (+ optional Fold 6) chosen to span genuinely
+# different summer-temperature regimes so that a "v1.5 dominates" verdict
+# (decision rule in compare_v1_v15.py) is robust to any single year's
+# climatology.
+#
+# Conventions:
+#   * Dates are inclusive on both ends, ISO-8601 (YYYY-MM-DD).
+#   * train window starts at the 5y-recalibration anchor 2020-09-23
+#     (GEFSv12 cutover) — same as fit_emos_v1_5.DEFAULT_TRAIN_START.
+#   * test windows are JJA (Jun-Aug) where heat-breach probabilities
+#     dominate the trading-bot decision surface.
+#   * regime_label is descriptive only — used by the comparison report.
+#   * expected_data_source is an S3 prefix; the runner reads parquet/CSV
+#     under it via boto3 (or a local mirror; see --local-data-root).
+#
+# IMPORTANT: this file is read by run_walkforward.py and the test suite —
+# any schema change must update load_folds() + the YAML schema test.
+
+schema_version: 1
+default_data_source: s3://kalshibot4-staging/training_samples/_5yr_ingestion
+
+folds:
+  - id: fold_2021_jja
+    regime_label: "PNW_heat_dome_2021"
+    notes: >
+      Pacific Northwest heat dome (KSEA all-time-record sequence,
+      late-Jun 2021). Extreme upper-tail event — primary stress test for
+      v1.5's tail behaviour vs v1's cold-bias-under-heat pattern in
+      commit 7f64a35.
+    train_start: 2020-09-23
+    train_end: 2021-05-31
+    test_start: 2021-06-01
+    test_end: 2021-08-31
+    expected_data_source: s3://kalshibot4-staging/training_samples/_5yr_ingestion
+
+  - id: fold_2022_jja
+    regime_label: "TX_heat_2022"
+    notes: >
+      Texas/Plains 2022 summer heatwave, broad and persistent —
+      stress test for KHOU/KDFW upper tail.
+    train_start: 2020-09-23
+    train_end: 2022-05-31
+    test_start: 2022-06-01
+    test_end: 2022-08-31
+    expected_data_source: s3://kalshibot4-staging/training_samples/_5yr_ingestion
+
+  - id: fold_2023_jja
+    regime_label: "baseline_2023"
+    notes: >
+      Mostly-typical 2023 summer (warm globally, no single dominant
+      regional heat dome). Represents the modal case the bot sees.
+    train_start: 2020-09-23
+    train_end: 2023-05-31
+    test_start: 2023-06-01
+    test_end: 2023-08-31
+    expected_data_source: s3://kalshibot4-staging/training_samples/_5yr_ingestion
+
+  - id: fold_2024_jja
+    regime_label: "summer_2024"
+    notes: >
+      2024 JJA — Phoenix all-time-record streak; useful for KPHX
+      upper-tail behaviour.
+    train_start: 2020-09-23
+    train_end: 2024-05-31
+    test_start: 2024-06-01
+    test_end: 2024-08-31
+    expected_data_source: s3://kalshibot4-staging/training_samples/_5yr_ingestion
+
+  - id: fold_2025_jja
+    regime_label: "summer_2025"
+    notes: >
+      Most-recent JJA — closest in distribution to the current
+      production deploy. If v1.5 regresses here it is disqualifying
+      regardless of older-fold gains.
+    train_start: 2020-09-23
+    train_end: 2025-05-31
+    test_start: 2025-06-01
+    test_end: 2025-08-31
+    expected_data_source: s3://kalshibot4-staging/training_samples/_5yr_ingestion
+
+  # Optional Fold 6 — full year 2025 (off-season included), gives a
+  # winter/shoulder-season check. Train end is 2024-12-31 so the test
+  # year is fully held out.
+  - id: fold_2025_full_year
+    regime_label: "full_year_2025"
+    notes: >
+      Optional full-year 2025 holdout — diagnostic for whether v1.5
+      regresses in shoulder seasons (it is fit on the same DOY basis
+      as v1 so this should be neutral).
+    train_start: 2020-09-23
+    train_end: 2024-12-31
+    test_start: 2025-01-01
+    test_end: 2025-12-31
+    expected_data_source: s3://kalshibot4-staging/training_samples/_5yr_ingestion
+    optional: true
