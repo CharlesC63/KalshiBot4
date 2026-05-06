@@ -60,6 +60,68 @@ def walk_forward(
     return folds
 
 
+def walk_forward_train_test_slide(
+    dates: np.ndarray,
+    train_days: int = 30,
+    test_days: int = 7,
+    slide_days: int = 7,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Walk-forward folds with a configurable train and test window.
+
+    Fold k:
+      train = unique dates [k*slide, k*slide + train_days)
+      test  = unique dates [k*slide + train_days, k*slide + train_days + test_days)
+
+    The first fold starts at the earliest date; the last fold is the last
+    index where train_days + test_days fits inside the date span.
+    Returns indices into the input ``dates`` array.
+
+    Args:
+        dates: Sorted array of date ordinals or integers, shape (N,). Need
+            not be unique; multiple samples may share a date.
+        train_days: Size of the training window measured in *unique dates*.
+        test_days: Size of the test window measured in *unique dates*.
+        slide_days: Number of unique-date positions to advance between folds.
+
+    Returns:
+        List of (train_idx, test_idx) tuples.  ``train_idx`` and ``test_idx``
+        are 1-D integer arrays of positions into ``dates``.  If the unique-
+        date count is smaller than ``train_days + test_days``, returns ``[]``.
+    """
+    if train_days <= 0 or test_days <= 0 or slide_days <= 0:
+        raise ValueError(
+            "train_days, test_days, slide_days must all be positive integers; "
+            f"got train_days={train_days}, test_days={test_days}, slide_days={slide_days}"
+        )
+
+    dates = np.asarray(dates)
+    unique_dates = np.unique(dates)
+    n_unique = len(unique_dates)
+
+    if n_unique < train_days + test_days:
+        return []
+
+    folds: list[tuple[np.ndarray, np.ndarray]] = []
+    k = 0
+    while True:
+        train_start = k * slide_days
+        train_end = train_start + train_days  # exclusive
+        test_end = train_end + test_days  # exclusive
+        if test_end > n_unique:
+            break
+
+        train_date_set = unique_dates[train_start:train_end]
+        test_date_set = unique_dates[train_end:test_end]
+
+        train_mask = np.isin(dates, train_date_set)
+        test_mask = np.isin(dates, test_date_set)
+        folds.append((np.where(train_mask)[0], np.where(test_mask)[0]))
+
+        k += 1
+
+    return folds
+
+
 def leave_one_year_out(
     years: np.ndarray,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -180,6 +242,9 @@ def make_folds(
     window_days: int = 30,
     k: int = 5,
     min_train_days: int = 30,
+    train_days: int = 30,
+    test_days: int = 7,
+    slide_days: int = 7,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
     """Dispatch to the correct fold strategy.
 
@@ -187,17 +252,27 @@ def make_folds(
         dates: Date ordinals, shape (N,).
         years: Integer years, shape (N,).
         regime_labels: Optional regime labels (required for k_fold_by_regime).
-        strategy: One of "walk_forward", "leave_one_year_out",
-            "rolling_expanding", "k_fold_by_regime".
+        strategy: One of "walk_forward", "walk_forward_train_test_slide",
+            "leave_one_year_out", "rolling_expanding", "k_fold_by_regime".
         window_days: Training window (walk_forward only).
         k: Number of folds (k_fold_by_regime only).
         min_train_days: Min training days (rolling_expanding only).
+        train_days: Train window (walk_forward_train_test_slide only).
+        test_days: Test window (walk_forward_train_test_slide only).
+        slide_days: Slide between folds (walk_forward_train_test_slide only).
 
     Returns:
         List of (train_idx, test_idx) tuples.
     """
     if strategy == "walk_forward":
         return walk_forward(dates, window_days=window_days)
+    if strategy == "walk_forward_train_test_slide":
+        return walk_forward_train_test_slide(
+            dates,
+            train_days=train_days,
+            test_days=test_days,
+            slide_days=slide_days,
+        )
     if strategy == "leave_one_year_out":
         return leave_one_year_out(years)
     if strategy == "rolling_expanding":
