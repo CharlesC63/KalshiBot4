@@ -12,6 +12,7 @@ _REPO = pathlib.Path(__file__).parent.parent.parent
 sys.path.insert(0, str(_REPO))
 
 from scripts.backtest.backfill_era5 import ensure_cdsapirc  # noqa: E402
+from scripts.backtest.backfill_gribstream_nbm import build_arg_parser  # noqa: E402
 
 
 def test_ensure_cdsapirc_writes_when_env_set_and_rc_missing(
@@ -43,3 +44,16 @@ def test_ensure_cdsapirc_noop_when_rc_exists(
     ensure_cdsapirc()
 
     assert rc.read_text() == "EXISTING"
+
+
+def test_nbm_stations_argparse_splits_csv() -> None:
+    parser = build_arg_parser()
+    args = parser.parse_args(
+        [
+            "--start", "2025-01-01",
+            "--end", "2025-01-02",
+            "--output", "/tmp/out.parquet",
+            "--stations", "kmia,knyc , klax",
+        ]
+    )
+    assert args.stations == ["KMIA", "KNYC", "KLAX"]

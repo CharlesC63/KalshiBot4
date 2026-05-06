@@ -502,7 +502,7 @@ def test_cli_parser_nbm() -> None:
         "--start", "2024-04-19",
         "--end", "2025-04-19",
         "--output", "/tmp/nbm.parquet",
-        "--stations", "KNYC", "KLAX",
+        "--stations", "KNYC,KLAX",
         "--as-of", "2025-04-01T12:00:00Z",
         "--chunk-days", "15",
     ])
