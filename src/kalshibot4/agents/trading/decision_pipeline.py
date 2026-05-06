@@ -32,7 +32,7 @@ import json
 import os
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, time
 from typing import Any
 
 from loguru import logger
@@ -157,15 +157,20 @@ async def _decide_and_execute_inner(
         return _reject(ticker, "no_target_date", f"ticker {ticker!r} missing settlement date")
 
     # Finding C wiring (2026-04-21 audit): HOURS_BEFORE_CLOSE env is now
-    # respected. `0` disables the filter. Settlement-time proxy = target_date
-    # + 1 day @ 06:00 UTC (midpoint across US time zones; always biases TOWARD
-    # accepting markets, i.e. it *over*-estimates hours-remaining, so this is
-    # a strict ceiling that can only reject markets clearly too far out).
+    # respected. `0` disables the filter.
+    #
+    # 2026-05-06 fix: the original proxy `target_date + 1 day @ 06:00 UTC`
+    # over-estimated time-to-close by ~24h vs. real Kalshi daily-temp
+    # closes (~22:00 UTC same day). With HOURS_BEFORE_CLOSE=24 this caused
+    # the gate to reject 92% of evaluations on markets that were actually
+    # ~16h from close. The proxy is now `target_date @ 23:59 UTC` — still
+    # biased TOWARD accepting (real settle precedes this in every US time
+    # zone), but no longer off by a full day.
     hours_cap = _resolved_hours_before_close()
     if hours_cap > 0:
         settle_at = datetime.combine(
-            structure.target_date + timedelta(days=1),
-            time(hour=6, minute=0, tzinfo=UTC),
+            structure.target_date,
+            time(hour=23, minute=59, tzinfo=UTC),
         )
         hours_remaining = (settle_at - datetime.now(tz=UTC)).total_seconds() / 3600.0
         if hours_remaining > hours_cap:
