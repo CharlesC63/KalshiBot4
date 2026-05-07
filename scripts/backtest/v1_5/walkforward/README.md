@@ -1,8 +1,20 @@
-# EMOS v1.5 walk-forward harness (Stage 5)
+# EMOS v1.5 walk-forward harness (Stages 5 + 6)
 
-Forecast-skill walk-forward harness for the KB4 EMOS v1 vs v1.5
+The two-half walk-forward harness for the KB4 EMOS v1 vs v1.5
 recalibration. **Read-only with respect to the v1 source files** — see the
 "Do-not-touch boundary" section below.
+
+* **Stage 5** — *forecast-skill* half: CRPS, Brier-by-decile, the 0.0-0.1
+  decile diagnostic, prediction-interval coverage. Decision rule lives
+  in `compare_v1_v15.py`.
+* **Stage 6** — *trading-PnL* half: replays the live bot's edge gate +
+  fee logic against per-fold v1 / v1.5 predictions, books a 10-contract
+  position when the gate accepts, marks-to-settlement at the recorded
+  daily observation, and reports per-fold total PnL / Sharpe / Sortino /
+  max-DD / fee drag. Decision rule lives in `compare_pnl.py`.
+* **Stage 7 dual gate** — `stage7_decision.py` combines the two
+  verdicts into a single recommendation: `SWAP_TO_V1_5`,
+  `SHIP_BIAS_CORRECTION_FALLBACK`, or `NO_ACTION`.
 
 ## Purpose
 
@@ -47,13 +59,17 @@ PR ships the *measurement code* only.
 
 ```
 scripts/backtest/v1_5/walkforward/
-├── folds.yaml              # 5 mandatory folds + 1 optional
-├── run_walkforward.py      # fit + predict + metrics per fold
-├── compare_v1_v15.py       # summary.csv → COMPARISON.{md,json}
+├── folds.yaml              # 5 mandatory folds + 1 optional (shared S5/S6)
+├── run_walkforward.py      # Stage 5: fit + predict + forecast-skill metrics
+├── compare_v1_v15.py       # Stage 5: summary.csv → COMPARISON.{md,json}
+├── pnl_replay.py           # Stage 6: trading-PnL replay walk-forward
+├── compare_pnl.py          # Stage 6: pnl_summary.csv → PNL_COMPARISON.{md,json}
+├── stage7_decision.py      # Stage 7: dual-gate combiner → STAGE7_DECISION.{md,json}
 └── README.md               # this file
 
 tests/scripts/backtest/v1_5/walkforward/
-└── test_walkforward.py     # 19 unit + smoke tests
+├── test_walkforward.py     # Stage 5 — 19 unit + smoke tests
+└── test_pnl_replay.py      # Stage 6 — 38 unit + smoke tests
 ```
 
 ## How to run
@@ -203,16 +219,100 @@ the 0.0-0.1 decile diagnostic, prediction-interval coverage, the
 sign-test, the 3-clause decision rule, and an end-to-end smoke (2
 folds × 3 stations × 30 days).
 
+## Stage 6 — trading-PnL replay
+
+The trading-PnL counterpart to Stage 5. For each fold and each
+(station, day) in the test window, `pnl_replay.py`:
+
+1. Generates `(mu_cal, sigma_cal)` predictions for both v1 and v1.5 via
+   the SHARED runtime predictor (`predict_seasonal`) — same path Stage 5
+   uses, so neither variant is auto-advantaged.
+2. Builds an integer-Fahrenheit Kalshi-style strike ladder spanning
+   ±3σ around v1's mean — both variants see the SAME ladder.
+3. For every (day, strike) cell:
+   * Computes `p_yes` per variant from the calibrated Gaussian.
+   * Pulls a market mid (Mode B / synthetic by default; Mode A wraps
+     real Kalshi historical S3 data when ingestion lands).
+   * Runs the **live bot's edge gate** — `MAX_EDGE_ABS = 0.20`,
+     `mid_prob` must lie in `[0.15, 0.85]`, `MIN_NET_EDGE = 0.03` after
+     `KALSHI_TAKER_FEE = 0.07`. The constants are pinned to the live
+     `risk.conviction` / `risk.trade_filter` modules and a unit test
+     fails if either drifts.
+   * Books 10 contracts at the prevailing entry price; settles at the
+     recorded daily observation; computes per-trade PnL net of fees.
+4. Aggregates per-fold totals: total PnL, trade count, win rate, Sharpe
+   (annualised, daily series), Sortino, max drawdown, fee drag % of
+   gross, plus per-station / per-side breakdowns.
+
+Run:
+
+```bash
+python -m scripts.backtest.v1_5.walkforward.pnl_replay \
+    --folds scripts/backtest/v1_5/walkforward/folds.yaml \
+    --output-dir models/emos_v1_5/walkforward_results/
+
+python -m scripts.backtest.v1_5.walkforward.compare_pnl \
+    --summary models/emos_v1_5/walkforward_results/pnl_summary.csv
+```
+
+### Stage 6 decision rule (PnL half of the Stage 7 dual gate)
+
+`PNL_COMPARISON.json` reports `verdict.v1_5_dominates_pnl: bool`. The
+verdict is **true** iff ALL THREE conditions hold across the 5
+mandatory folds:
+
+* **(a) Total PnL improves on ≥ 4 / 5 folds** — `pnl_v1_5 > pnl_v1`.
+* **(b) No fold regresses by > 10 %** — denominator floored at
+  `max(|pnl_v1|, 1)` so the rule is well-defined when v1 PnL is small.
+* **(c) Median Sharpe delta > 0** — across the 5 folds.
+
+## Stage 7 — combined dual-gate decision
+
+`stage7_decision.py` reads BOTH `COMPARISON.json` (Stage 5) AND
+`PNL_COMPARISON.json` (Stage 6) and produces:
+
+* `STAGE7_DECISION.md`
+* `STAGE7_DECISION.json` — `{"recommendation": ..., "forecast_skill_pass": bool, "pnl_pass": bool, ...}`
+
+Recommendation matrix:
+
+| Forecast skill | PnL | Recommendation |
+|---|---|---|
+| PASS | PASS | `SWAP_TO_V1_5` (DUAL GATE PASS) |
+| PASS | FAIL | `SHIP_BIAS_CORRECTION_FALLBACK` |
+| FAIL | PASS | `SHIP_BIAS_CORRECTION_FALLBACK` |
+| FAIL | FAIL | `NO_ACTION` |
+
+Fallback = ship the targeted `bias_correction` patch instead of
+swapping the calibrator (per the user's plan — fixes v1's `7f64a35`
+cold-bias-under-heat without disturbing the rest of the runtime).
+See `models/emos_v1_5/walkforward_results/STAGE7_GATE_DESIGN.md` for
+the full rationale.
+
+Run:
+
+```bash
+python -m scripts.backtest.v1_5.walkforward.stage7_decision \
+    --forecast-skill-json models/emos_v1_5/walkforward_results/COMPARISON.json \
+    --pnl-json models/emos_v1_5/walkforward_results/PNL_COMPARISON.json \
+    --output-dir models/emos_v1_5/walkforward_results/
+```
+
 ## Status
 
 - [x] folds.yaml authored (5 mandatory + 1 optional)
 - [x] run_walkforward.py implemented (fit / predict / metrics / CSV)
 - [x] compare_v1_v15.py implemented (decision rule + Markdown + JSON)
-- [x] tests passing (19/19)
+- [x] **pnl_replay.py implemented** (Stage 6 — trading-PnL replay)
+- [x] **compare_pnl.py implemented** (Stage 6 — PnL decision rule)
+- [x] **stage7_decision.py implemented** (Stage 7 — dual-gate combiner)
+- [x] tests passing (57/57 — 19 Stage 5 + 38 Stage 6)
 - [ ] **Awaiting** the 5-year ingestion (GEFSv12 + ERA5 + Kalshi
   historical + IEM/ASOS) to complete in S3 — Stage 4 fit cannot run
   end-to-end until then. The harness itself is fully exercised by the
   in-test synthetic corpus and is ready to run as soon as the data
   lands.
-- [ ] Stage 7: gate decision (BLOCKED on this harness + sister harness
-  PR #114).
+- [ ] **Awaiting** Stage 5's forecast-skill walk-forward to execute on
+  real fold data, producing the real `COMPARISON.json` consumed by
+  `stage7_decision.py`.
+- [ ] Stage 7: gate decision (BLOCKED on real data for both halves).
