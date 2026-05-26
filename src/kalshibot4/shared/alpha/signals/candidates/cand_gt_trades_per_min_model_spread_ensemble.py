@@ -1,0 +1,30 @@
+"""Auto-generated candidate signal — DO NOT EDIT.
+
+Candidate: (trades_per_min > model_spread_ensemble)
+Structural hash: 89e6188faa9ff7e8
+Generated: 2026-04-21T22:41:22.652803+00:00
+"""
+
+from __future__ import annotations
+
+from kalshibot4.shared.alpha.candidate import CandidateSignal
+from kalshibot4.shared.alpha.features.library import get_feature
+from kalshibot4.shared.alpha.operators import get_operator
+from kalshibot4.shared.alpha.registry import SignalInputs
+
+SIGNAL = CandidateSignal(
+    operator=get_operator('gt'),
+    operand_a=get_feature('trades_per_min'),
+    operand_b=get_feature('model_spread_ensemble'),
+)
+
+
+def compute(inputs: SignalInputs) -> float:
+    """Adapter so existing importers can call `.compute(inputs) -> float`.
+
+    `CandidateSignal.compute` may return `None` when inputs are missing;
+    we coerce to 0.0 at the boundary so the downstream `AlphaSignal`
+    contract (float in [-1, 1]) is preserved.
+    """
+    v = SIGNAL.compute(inputs)
+    return 0.0 if v is None else float(v)

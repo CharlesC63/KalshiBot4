@@ -47,9 +47,24 @@ class LiveRiskState:
     paused_until: str = ""
     daily_deployed_cents: int = 0
     city_deployed_cents: dict[str, int] = field(default_factory=dict)
+    # Total equity (cash + mark-to-market of open positions) and its peak.
+    # When both are populated (>0), drawdown is computed from equity — the
+    # correct definition. When unset (0), we fall back to cash-balance
+    # drawdown for backward compatibility (empty/legacy state snapshots).
+    equity_cents: int = 0
+    peak_equity_cents: int = 0
 
     @property
     def drawdown_pct(self) -> float:
+        # Preferred path: drawdown measured on total equity.
+        # Cash-only drawdown falsely halts after deploying capital into
+        # positions even when we haven't lost money (cash dropped but
+        # contract inventory is worth ~the same).
+        if self.peak_equity_cents > 0:
+            return max(
+                0.0,
+                1.0 - (self.equity_cents / self.peak_equity_cents),
+            )
         if self.peak_balance_cents <= 0:
             return 0.0
         return max(

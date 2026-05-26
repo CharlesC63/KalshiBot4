@@ -203,3 +203,15 @@ stations:
     ticker_prefix: "HIGHLAS"
     timezone: "America/Los_Angeles"
     region: "west"
+
+  KPHL:
+    city: "Philadelphia"
+    state: "PA"
+    lat: 39.8729
+    lon: -75.2437
+    nws_office: "PHI"
+    nws_grid_x: 48
+    nws_grid_y: 75
+    ticker_prefix: "HIGHPHIL"
+    timezone: "America/New_York"
+    region: "northeast"

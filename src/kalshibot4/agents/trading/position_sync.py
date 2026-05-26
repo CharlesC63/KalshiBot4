@@ -31,6 +31,50 @@ from kalshibot4.shared.kalshi import client as kalshi_client
 from kalshibot4.shared.metrics import prometheus as metrics
 from kalshibot4.shared.redis.client import RedisClient
 
+# FIX-R3B-2: closed-but-unsettled markets are reported by /portfolio/positions
+# until Kalshi runs its settlement sweep. Without a gate, position_sync
+# re-adds them to active_tickers every cycle while subscription_sync
+# evicts them, causing a 5-min flap loop and "subs lack sid" warnings.
+# We treat any ticker whose close_time is more than R3B2_CLOSE_GRACE_SEC
+# in the past as "closed-pending-settlement" and skip the add.
+R3B2_CLOSE_GRACE_SEC = 600
+_R3B2_MARKET_INFO_TTL = 600  # cache market close_time per ticker for 10 min
+_r3b2_market_cache: dict[str, tuple[float, object]] = {}
+
+
+def _r3b2_is_closed_pending(ticker: str) -> bool:
+    """FIX-R3B-2: True if Kalshi market `ticker` closed more than
+    R3B2_CLOSE_GRACE_SEC seconds ago and we should *not* resubscribe
+    to its WS feed even though /portfolio/positions still lists it.
+    Cached and best-effort: any error returns False (preserve old behavior).
+    """
+    import time
+    from datetime import datetime, timezone
+    now_ts = time.time()
+    cached = _r3b2_market_cache.get(ticker)
+    close_dt = None
+    if cached is not None and (now_ts - cached[0]) < _R3B2_MARKET_INFO_TTL:
+        close_dt = cached[1]
+    else:
+        try:
+            mkt_data = kalshi_client._request("GET", f"/markets/{ticker}")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("position_sync R3B-2: market fetch failed for {}: {}", ticker, exc)
+            return False
+        mkt = mkt_data.get("market", {}) if isinstance(mkt_data, dict) else {}
+        close_str = mkt.get("close_time") or ""
+        if close_str:
+            try:
+                close_dt = datetime.fromisoformat(close_str.replace("Z", "+00:00"))
+            except Exception:
+                close_dt = None
+        _r3b2_market_cache[ticker] = (now_ts, close_dt)
+    if close_dt is None:
+        return False
+    age = (datetime.now(timezone.utc) - close_dt).total_seconds()
+    return age > R3B2_CLOSE_GRACE_SEC
+
+
 HELD_POSITIONS_KEY = "held_positions"
 
 
@@ -80,6 +124,24 @@ async def reconcile_once(rc: RedisClient) -> None:
     # Tickers we held last cycle that are no longer at Kalshi — these closed.
     closed = previously_held - live_tickers
 
+    # FIX-R3B-2: filter out closed-but-pending markets to break the
+    # position_sync ↔ subscription_sync flap loop on settled-pending
+    # tickers. Kalshi reports them on /portfolio/positions until its
+    # settlement sweep runs; subscribing to their WS feed is wasted churn.
+    if new:
+        skipped = set()
+        for tk in list(new):
+            try:
+                if await asyncio.to_thread(_r3b2_is_closed_pending, tk):
+                    skipped.add(tk)
+            except Exception as exc:  # noqa: BLE001 — never block on the gate
+                logger.debug("position_sync R3B-2: gate raised for {}: {}", tk, exc)
+        if skipped:
+            new = new - skipped
+            logger.info(
+                "position_sync: skipping {} closed-pending tickers (R3B-2): {}",
+                len(skipped), sorted(skipped),
+            )
     if new:
         logger.info("position_sync: discovered {} new open positions: {}", len(new), sorted(new))
         try:

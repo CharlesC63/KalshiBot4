@@ -39,10 +39,13 @@ from kalshibot4.shared.redis.client import RedisClient
 from kalshibot4.shared.s3.client import S3Client
 
 from . import (
+    atmo_fetcher,
     emos_predict,
     ensemble_fetcher,
     market_discovery,
     metar_snapshot,
+    nbm_fetcher,
+    per_model_fetcher,
     post_close,
     training_archive,
 )
@@ -62,11 +65,27 @@ async def _one_cycle(rc: RedisClient, s3: S3Client) -> None:
     with AGENT_TASK_DURATION_SECONDS.labels(agent="ingestion", task="ensemble").time():
         percentiles_by_key = await ensemble_fetcher.fetch_all_stations()
 
-    # METAR snapshots and market discovery are independent — run concurrently.
+    # METAR snapshots, market discovery, NBM, and per-model fetches are all
+    # independent of the grand-ensemble + EMOS path — kick them off in
+    # parallel. Per-task failures inside each fetcher are already caught
+    # at the fetcher level; we also wrap the gather in return_exceptions.
     with AGENT_TASK_DURATION_SECONDS.labels(agent="ingestion", task="metar").time():
         metar_task = asyncio.create_task(metar_snapshot.snapshot_all_stations(rc))
     with AGENT_TASK_DURATION_SECONDS.labels(agent="ingestion", task="market_discovery").time():
         discovery_task = asyncio.create_task(market_discovery.discover_and_publish(rc))
+    with AGENT_TASK_DURATION_SECONDS.labels(agent="ingestion", task="nbm").time():
+        nbm_task = asyncio.create_task(nbm_fetcher.fetch_all_stations(rc))
+    with AGENT_TASK_DURATION_SECONDS.labels(agent="ingestion", task="per_model").time():
+        per_model_task = asyncio.create_task(per_model_fetcher.fetch_all_stations(rc))
+    # Track J: atmospheric covariate producer for Stage 2/3 EMOS dispatch.
+    # Must complete before emos_predict so feature_data / metar_state are
+    # fresh when predict_v2 reads them; run it directly (not as a task).
+    with AGENT_TASK_DURATION_SECONDS.labels(agent="ingestion", task="atmo").time():
+        try:
+            await atmo_fetcher.fetch_all_stations(rc)
+        except Exception as exc:
+            logger.warning(f"atmo_fetcher cycle raised: {exc}")
+            record_error(agent="ingestion", source="atmo")
 
     with AGENT_TASK_DURATION_SECONDS.labels(agent="ingestion", task="emos_predict").time():
         await emos_predict.predict_and_publish(rc, percentiles_by_key, s3=s3)
@@ -74,7 +93,13 @@ async def _one_cycle(rc: RedisClient, s3: S3Client) -> None:
     with AGENT_TASK_DURATION_SECONDS.labels(agent="ingestion", task="training_archive").time():
         await training_archive.archive_cycle(s3, percentiles_by_key)
 
-    await asyncio.gather(metar_task, discovery_task, return_exceptions=True)
+    await asyncio.gather(
+        metar_task,
+        discovery_task,
+        nbm_task,
+        per_model_task,
+        return_exceptions=True,
+    )
 
     heartbeat("ingestion")
     elapsed = asyncio.get_running_loop().time() - cycle_started

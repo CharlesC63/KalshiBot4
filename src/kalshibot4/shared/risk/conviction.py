@@ -16,11 +16,31 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+# Hardcoded conservative floor. `Settings.MIN_CONVICTION` (from env) may
+# *tighten* this via `_resolved_min_conviction()` but can never loosen it.
+# See Finding C in the 2026-04-21 post-go-live audit for history.
 MIN_CONVICTION = 60
 CITY_OVERRIDES: dict[str, int] = {
     "NY": 75,
     "MIA": 75,
 }
+
+
+def _resolved_min_conviction() -> int:
+    """Return the effective generic-city conviction threshold.
+
+    Reads `Settings.MIN_CONVICTION` at call time (not import time) so
+    tests that `monkeypatch.setenv("MIN_CONVICTION", ...)` pick up the
+    override via a fresh `Settings()`. The hardcoded `MIN_CONVICTION`
+    (60) is a floor — env can raise it but not lower it.
+    """
+    try:
+        from kalshibot4.shared.config.settings import settings as _s
+
+        env_val = int(_s.MIN_CONVICTION or 0)
+    except Exception:  # noqa: BLE001 — must never block trading
+        env_val = 0
+    return max(MIN_CONVICTION, env_val)
 
 WEIGHT_MODEL_EDGE = 0.60
 WEIGHT_SIGNAL_AGREEMENT = 0.10
@@ -159,5 +179,5 @@ def score(
         raw_edge=round(abs_edge, 4),
         fee_adjusted_edge=round(fee_adjusted_edge, 4),
         passes_min_edge=passes_min_edge,
-        min_conviction_for_city=CITY_OVERRIDES.get(city, MIN_CONVICTION),
+        min_conviction_for_city=CITY_OVERRIDES.get(city, _resolved_min_conviction()),
     )

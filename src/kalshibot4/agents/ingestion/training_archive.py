@@ -5,6 +5,21 @@ On each ingestion cycle we archive a `TrainingSample` row per
 `post_close` module fills in realized observations once the NWS CLI has
 settled.
 
+Lead-time discipline
+--------------------
+``ensemble_fetcher`` requests ``forecast_days=7`` from Open-Meteo, so the
+per-cycle payload spans d0..d6. If we archived every row, the ``(station,
+target, valid_date=D)`` key would be overwritten many times between D-6
+and D, and the *final* write would be a same-day d0 nowcast — the
+observation patched onto that sample by ``post_close`` would then
+represent a near-zero-lead forecast, matching the historical-forecast-api
+leakage that the Stage-1 live-source refit was designed to avoid.
+
+We therefore filter to **only d1 lead** (``valid_date == today_utc + 1``)
+before writing, so every archived row represents "forecast issued ~24h
+before the valid date", matching the live bot's decision-gate lead and
+the ``_refit_live_fast.py`` training methodology.
+
 IMPORTANT: `TrainingSample` and `S3Client.put_training_sample` are owned
 by Agent 3's worktree. To keep the KB4 tree importable while Agent 3 is
 still in flight, we do a lazy import at call time and degrade gracefully
@@ -22,7 +37,7 @@ from kalshibot4.shared.metrics.prometheus import record_error
 from kalshibot4.shared.models import EnsemblePercentiles
 from kalshibot4.shared.s3.client import S3Client
 
-from .ensemble_fetcher import EnsembleKey
+from .ensemble_fetcher import EnsembleKey, tomorrow_utc
 
 if TYPE_CHECKING:  # pragma: no cover
     # Declared here so type-checkers pick it up once Agent 3 merges.
@@ -43,35 +58,12 @@ def _build_sample(
     key: EnsembleKey,
     percentiles: EnsemblePercentiles,
 ) -> Any:
-    """Build a `TrainingSample` from the fresh ensemble output.
-
-    v4.1: per-source archival for future ensemble blend solver.
-    Populates the optional ``gfs_*`` / ``ecmwf_*`` / ``nbm_mean`` fields
-    when the upstream ``EnsemblePercentiles`` carries them. Old percentiles
-    payloads (pre-this-PR) leave the fields ``None``, and the
-    ``TrainingSample`` defaults handle that transparently.
-    """
+    """Build a `TrainingSample` from the fresh ensemble output."""
     cls = _resolve_training_sample()
     if cls is None:
         raise RuntimeError(
             "TrainingSample not yet available on shared.models — Agent 3 must land first"
         )
-    # Filter to whatever optional v4.1 fields the local TrainingSample
-    # supports; this keeps the writer working against an older models.py
-    # that doesn't yet carry the per-source columns (e.g. during deploy
-    # rollover when the consumer side has bumped but Agent 1 hasn't).
-    extras: dict[str, Any] = {}
-    fields_now: set[str] = set(getattr(cls, "__dataclass_fields__", {}).keys())
-    candidates = {
-        "gfs_mean": getattr(percentiles, "gfs_mean", None),
-        "gfs_std": getattr(percentiles, "gfs_std", None),
-        "ecmwf_mean": getattr(percentiles, "ecmwf_mean", None),
-        "ecmwf_std": getattr(percentiles, "ecmwf_std", None),
-        "nbm_mean": getattr(percentiles, "nbm_mean", None),
-    }
-    for name, value in candidates.items():
-        if name in fields_now and value is not None:
-            extras[name] = value
     return cls(
         station=key.station,
         target=key.target,
@@ -79,7 +71,6 @@ def _build_sample(
         ensemble_mean=percentiles.mean,
         ensemble_std=percentiles.std,
         observation=None,
-        **extras,
     )
 
 
@@ -89,7 +80,9 @@ async def archive_cycle(
 ) -> int:
     """Append one `TrainingSample` per (station, target, valid_date) to S3.
 
-    Returns the number of samples successfully written.
+    Only archives rows with ``valid_date == tomorrow_utc()`` (d1 lead) to
+    avoid the lead-time leak described in the module docstring. Returns
+    the number of samples successfully written.
     """
     if _resolve_training_sample() is None:
         logger.warning(
@@ -104,6 +97,20 @@ async def archive_cycle(
             "S3Client.put_training_sample not available — skipping training archive"
         )
         return 0
+
+    # Filter to d1 lead so the archived sample matches the live bot's
+    # decision-gate lead (forecast issued ~24h before valid_date).
+    d1_iso = tomorrow_utc().isoformat()
+    d1_items = {
+        k: v for k, v in percentiles_by_key.items() if k.valid_date == d1_iso
+    }
+    n_total = len(percentiles_by_key)
+    n_d1 = len(d1_items)
+    if n_total and not n_d1:
+        logger.warning(
+            f"Training archive: no d1 samples (valid_date={d1_iso}) found in "
+            f"{n_total} entries; nothing to archive this cycle"
+        )
 
     written = 0
 
@@ -122,9 +129,10 @@ async def archive_cycle(
             return
         written += 1
 
-    await asyncio.gather(*(_put(k, v) for k, v in percentiles_by_key.items()))
+    await asyncio.gather(*(_put(k, v) for k, v in d1_items.items()))
     logger.info(
-        f"Training archive cycle complete: {written}/{len(percentiles_by_key)} samples written"
+        f"Training archive cycle complete: {written}/{n_d1} d1 samples written "
+        f"(of {n_total} total keys, d1_iso={d1_iso})"
     )
     return written
 

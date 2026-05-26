@@ -66,10 +66,6 @@ class EnsemblePercentiles:
     gfs_mean: float | None = None
     ecmwf_mean: float | None = None
     schema_version: str = SCHEMA_VERSION
-    # v4.1: per-source spreads + NBM deterministic, additive only.
-    gfs_std: float | None = None
-    ecmwf_std: float | None = None
-    nbm_mean: float | None = None
 
 
 # ---------- Calibration (shared between Agent 1 predict / Agent 3 fit) ----------
@@ -82,22 +78,6 @@ class TrainingSample:
     Agent 1 writes the forecast fields at ingestion time; the observation
     field is filled in post-close once the NWS CLI report is available.
     Agent 3 reads the 30-day window from S3 to refit.
-
-    v4.1: per-source archival
-    -------------------------
-    The optional ``gfs_*`` / ``ecmwf_*`` / ``nbm_mean`` fields exist so a
-    future ensemble-blend solver can fit GFS+ECMWF+NBM weights per
-    (station, target). They are populated by ``training_archive.archive_cycle``
-    when the upstream :class:`EnsemblePercentiles` carries the per-source
-    breakdowns; older samples written before this PR landed remain
-    deserialisable because every new field defaults to ``None``.
-
-    The global ``schema_version`` constant intentionally stays ``"1"``: the
-    S3 client's ``_check_schema`` compares it against every dataclass on
-    every read, so bumping it would force-reject every other type's payload
-    until each writer was updated. Backwards compatibility for
-    ``TrainingSample`` specifically is enforced by the
-    ``__dataclass_fields__`` kwargs filter in the deserialiser.
     """
 
     station: str
@@ -107,12 +87,6 @@ class TrainingSample:
     ensemble_std: float
     observation: float | None = None  # filled at post-close
     schema_version: str = SCHEMA_VERSION
-    # v4.1: per-source archival for future ensemble blend solver.
-    gfs_mean: float | None = None
-    gfs_std: float | None = None
-    ecmwf_mean: float | None = None
-    ecmwf_std: float | None = None
-    nbm_mean: float | None = None  # NBM is deterministic — no native std.
 
 
 @dataclass
@@ -316,6 +290,15 @@ class EMOSParamsV2:
     #                      microclimate estimator because the regime had
     #                      too few samples or the per-regime fit raised.
     fallback_from: Literal["stage2->stage1", "stage3->pooled"] | None = None
+
+    # Track J: per-regime EMOSParamsV2 sub-blobs for Stage 3 dispatch.
+    # Populated by the Stage 3 fitter (``fit_stage3_live_source.py``) and
+    # carried through Redis / S3 loaders so ``predict_v2`` can pass it as
+    # ``params_by_regime`` to :func:`predict_per_regime`. Keys are regime
+    # labels (e.g. ``"downslope"``, ``"quiescent"``, ``"upslope"``) plus the
+    # sentinel ``"_pooled"``. Values are dicts that each round-trip through
+    # :class:`EMOSParamsV2`.  None on Stage-1/Stage-2 blobs (the common case).
+    _regime_params: dict[str, dict] | None = None
 
     # ------------------------------------------------------------------ #
     # Convenience accessors for the classical four parameters              #

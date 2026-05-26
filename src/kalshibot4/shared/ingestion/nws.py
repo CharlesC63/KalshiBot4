@@ -331,13 +331,28 @@ def _parse_cli_text(station_icao: str, text: str) -> CLIReport | None:
     """
     report = CLIReport(station=station_icao, report_date=date.today(), raw_text=text)
 
-    # Extract date from the CLI header
-    date_match = re.search(r"CLIMATE REPORT FOR\s+.*?(\d{2}/\d{2}/\d{4})", text, re.IGNORECASE)
-    if date_match:
+    # Extract date from the CLI header.
+    # FIX-B (kb4_p1): NWS CLI bodies use "...CLIMATE SUMMARY FOR <Month> <Day> <Year>...".
+    # The legacy regex required MM/DD/YYYY which never matched, so report.report_date silently
+    # stayed at date.today() and the upstream comparator dropped every record.
+    parsed = False
+    m = re.search(r"CLIMATE SUMMARY FOR\s+([A-Z]+)\s+(\d{1,2})\s+(\d{4})", text, re.IGNORECASE)
+    if m:
         try:
-            report.report_date = datetime.strptime(date_match.group(1), "%m/%d/%Y").date()
+            month_name, day_str, year_str = m.group(1).upper(), m.group(2), m.group(3)
+            report.report_date = datetime.strptime(f"{month_name} {day_str} {year_str}", "%B %d %Y").date()
+            parsed = True
         except ValueError:
             pass
+    if not parsed:
+        # Legacy fallback: some products may still use MM/DD/YYYY in a CLIMATE REPORT FOR header.
+        m2 = re.search(r"CLIMATE (?:REPORT|SUMMARY) FOR\s+.*?(\d{2}/\d{2}/\d{4})", text, re.IGNORECASE)
+        if m2:
+            try:
+                report.report_date = datetime.strptime(m2.group(1), "%m/%d/%Y").date()
+                parsed = True
+            except ValueError:
+                pass
 
     # Extract max temperature
     max_match = re.search(
