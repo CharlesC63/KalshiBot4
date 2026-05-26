@@ -1,0 +1,11 @@
+[Unit]
+Description=Run KalshiBot4 drift check every 6 hours
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=6h
+Unit=kb4-drift-check.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target
