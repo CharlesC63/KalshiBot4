@@ -1,0 +1,13 @@
+[Unit]
+Description=KalshiBot4 drift detection (compares /opt/kalshibot4/src against recorded git SHA)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/kalshibot4/scripts/ops/drift_check.sh
+StandardOutput=journal
+StandardError=journal
+# Don't fail the unit on detected drift — the timer status reflects whether
+# the check itself completed; the drift state lives in /var/log/kb4_drift.log
+# and CloudWatch metric kb4.drift.detected.
+SuccessExitStatus=0 1

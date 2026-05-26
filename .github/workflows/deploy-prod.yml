@@ -1,0 +1,234 @@
+name: deploy-prod
+
+# Production deploy pipeline. Triggered on push to main when source/deps change.
+# Build runs automatically; deploy-prod is gated on manual approval via the
+# `production` environment. The deploy uses AWS SSM to invoke
+# scripts/deploy/deploy_prod.sh on each EC2 (ingestion first, trading second),
+# with per-host verification between steps. See DEPLOY.md.
+#
+# Required repo secrets:
+#   AWS_ACCESS_KEY_ID
+#   AWS_SECRET_ACCESS_KEY
+# Required GitHub environment:
+#   `production` (configure required reviewers in repo settings).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "pyproject.toml"
+      - "requirements*.txt"
+      - "scripts/deploy/**"
+      - "Makefile"
+      - "VERSION"
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Optional override SHA to deploy (default = current main)"
+        required: false
+        type: string
+
+env:
+  AWS_REGION: us-east-1
+  S3_BUCKET: kalshibot4-staging
+  INGEST_INSTANCE: i-07d83e38740dcd7c0
+  TRADING_INSTANCE: i-0a1a161cc85220ef7
+
+jobs:
+  build:
+    name: Build tarball + publish to S3
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      md5: ${{ steps.hash.outputs.md5 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha || github.sha }}
+          fetch-depth: 1
+
+      - name: Resolve SHA
+        id: resolve
+        run: |
+          sha="$(git rev-parse HEAD)"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "Resolved SHA: ${sha}"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build tarball
+        run: |
+          set -euo pipefail
+          sha="${{ steps.resolve.outputs.sha }}"
+          # Optional inputs guarded with -f so absence doesn't break.
+          extras=""
+          for f in pyproject.toml Makefile VERSION; do
+            [ -f "$f" ] && extras="$extras $f"
+          done
+          # Include requirements*.txt files if any exist.
+          shopt -s nullglob
+          reqs=( requirements*.txt )
+          shopt -u nullglob
+          tar -czf "kb4-${sha}.tar.gz" \
+            src/ \
+            scripts/ \
+            ${extras} \
+            "${reqs[@]}"
+          ls -lh "kb4-${sha}.tar.gz"
+
+      - name: Compute md5
+        id: hash
+        run: |
+          sha="${{ steps.resolve.outputs.sha }}"
+          md5="$(md5sum "kb4-${sha}.tar.gz" | awk '{print $1}')"
+          echo "md5=${md5}" >> "$GITHUB_OUTPUT"
+          echo "md5: ${md5}"
+          echo "${md5}  kb4-${sha}.tar.gz" > "kb4-${sha}.tar.gz.md5"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Upload tarball + md5 to S3
+        run: |
+          set -euo pipefail
+          sha="${{ steps.resolve.outputs.sha }}"
+          aws s3 cp "kb4-${sha}.tar.gz"     "s3://${S3_BUCKET}/main/${sha}.tar.gz"
+          aws s3 cp "kb4-${sha}.tar.gz.md5" "s3://${S3_BUCKET}/main/${sha}.tar.gz.md5"
+          # Update latest pointer (used by manual SSM invocations only — the
+          # automatic workflow always passes an explicit SHA).
+          aws s3 cp "kb4-${sha}.tar.gz"     "s3://${S3_BUCKET}/main/latest.tar.gz"
+          aws s3 cp "kb4-${sha}.tar.gz.md5" "s3://${S3_BUCKET}/main/latest.tar.gz.md5"
+
+  deploy-prod:
+    name: Deploy to production (manual approval)
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production   # gates on configured reviewers
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy ingestion EC2
+        env:
+          SHA: ${{ needs.build.outputs.sha }}
+          MD5: ${{ needs.build.outputs.md5 }}
+        run: |
+          set -euo pipefail
+          echo "Deploying SHA=$SHA to ingestion (${INGEST_INSTANCE})"
+          # The deploy script self-bootstraps: it is the FIRST file extracted from
+          # the tarball into a temp dir, then executed. This avoids relying on a
+          # pre-existing copy in /opt/kalshibot4 (chicken/egg on day-1 deploy).
+          read -r -d '' SSM_BOOTSTRAP <<EOF || true
+          set -euo pipefail
+          T=\$(mktemp -d)
+          aws s3 cp s3://${S3_BUCKET}/main/${SHA}.tar.gz "\$T/kb4.tar.gz" --region ${AWS_REGION}
+          ACT=\$(md5sum "\$T/kb4.tar.gz" | awk '{print \$1}')
+          [ "\$ACT" = "${MD5}" ] || { echo md5_mismatch_expected_${MD5}_actual_\$ACT; exit 2; }
+          tar -xzf "\$T/kb4.tar.gz" -C "\$T" scripts/deploy/deploy_prod.sh
+          chmod +x "\$T/scripts/deploy/deploy_prod.sh"
+          "\$T/scripts/deploy/deploy_prod.sh" ingestion ${SHA} ${MD5}
+          EOF
+          # Encode payload safely as JSON.
+          payload=$(python3 -c 'import json,sys; print(json.dumps({"commands":[sys.stdin.read()]}))' <<< "$SSM_BOOTSTRAP")
+          cmd_id=$(aws ssm send-command \
+            --region "${AWS_REGION}" \
+            --instance-ids "${INGEST_INSTANCE}" \
+            --document-name AWS-RunShellScript \
+            --comment "kb4 deploy ${SHA} (ingestion)" \
+            --cli-input-json "$payload" \
+            --query 'Command.CommandId' --output text 2>/dev/null) || \
+          cmd_id=$(aws ssm send-command \
+            --region "${AWS_REGION}" \
+            --instance-ids "${INGEST_INSTANCE}" \
+            --document-name AWS-RunShellScript \
+            --comment "kb4 deploy ${SHA} (ingestion)" \
+            --parameters commands="$SSM_BOOTSTRAP" \
+            --query 'Command.CommandId' --output text)
+          echo "ssm command: $cmd_id"
+          # Wait for completion (timeout 10 min).
+          aws ssm wait command-executed \
+            --region "${AWS_REGION}" \
+            --command-id "$cmd_id" \
+            --instance-id "${INGEST_INSTANCE}" || true
+          status=$(aws ssm get-command-invocation \
+            --region "${AWS_REGION}" \
+            --command-id "$cmd_id" \
+            --instance-id "${INGEST_INSTANCE}" \
+            --query 'Status' --output text)
+          echo "ingestion deploy status: $status"
+          aws ssm get-command-invocation \
+            --region "${AWS_REGION}" \
+            --command-id "$cmd_id" \
+            --instance-id "${INGEST_INSTANCE}" \
+            --query 'StandardOutputContent' --output text | tail -100 || true
+          if [ "$status" != "Success" ]; then
+            echo "ingestion deploy failed"; exit 1
+          fi
+
+      - name: Stabilization wait
+        run: sleep 30
+
+      - name: Deploy trading EC2
+        env:
+          SHA: ${{ needs.build.outputs.sha }}
+          MD5: ${{ needs.build.outputs.md5 }}
+        run: |
+          set -euo pipefail
+          echo "Deploying SHA=$SHA to trading (${TRADING_INSTANCE})"
+          read -r -d '' SSM_BOOTSTRAP <<EOF || true
+          set -euo pipefail
+          T=\$(mktemp -d)
+          aws s3 cp s3://${S3_BUCKET}/main/${SHA}.tar.gz "\$T/kb4.tar.gz" --region ${AWS_REGION}
+          ACT=\$(md5sum "\$T/kb4.tar.gz" | awk '{print \$1}')
+          [ "\$ACT" = "${MD5}" ] || { echo md5_mismatch_expected_${MD5}_actual_\$ACT; exit 2; }
+          tar -xzf "\$T/kb4.tar.gz" -C "\$T" scripts/deploy/deploy_prod.sh
+          chmod +x "\$T/scripts/deploy/deploy_prod.sh"
+          "\$T/scripts/deploy/deploy_prod.sh" trading ${SHA} ${MD5}
+          EOF
+          payload=$(python3 -c 'import json,sys; print(json.dumps({"commands":[sys.stdin.read()]}))' <<< "$SSM_BOOTSTRAP")
+          cmd_id=$(aws ssm send-command \
+            --region "${AWS_REGION}" \
+            --instance-ids "${TRADING_INSTANCE}" \
+            --document-name AWS-RunShellScript \
+            --comment "kb4 deploy ${SHA} (trading)" \
+            --cli-input-json "$payload" \
+            --query 'Command.CommandId' --output text 2>/dev/null) || \
+          cmd_id=$(aws ssm send-command \
+            --region "${AWS_REGION}" \
+            --instance-ids "${TRADING_INSTANCE}" \
+            --document-name AWS-RunShellScript \
+            --comment "kb4 deploy ${SHA} (trading)" \
+            --parameters commands="$SSM_BOOTSTRAP" \
+            --query 'Command.CommandId' --output text)
+          echo "ssm command: $cmd_id"
+          aws ssm wait command-executed \
+            --region "${AWS_REGION}" \
+            --command-id "$cmd_id" \
+            --instance-id "${TRADING_INSTANCE}" || true
+          status=$(aws ssm get-command-invocation \
+            --region "${AWS_REGION}" \
+            --command-id "$cmd_id" \
+            --instance-id "${TRADING_INSTANCE}" \
+            --query 'Status' --output text)
+          echo "trading deploy status: $status"
+          aws ssm get-command-invocation \
+            --region "${AWS_REGION}" \
+            --command-id "$cmd_id" \
+            --instance-id "${TRADING_INSTANCE}" \
+            --query 'StandardOutputContent' --output text | tail -100 || true
+          if [ "$status" != "Success" ]; then
+            echo "trading deploy failed"; exit 1
+          fi
