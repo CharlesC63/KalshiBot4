@@ -112,8 +112,14 @@ class RedisClient:
         self,
         station: str,
         target: str,
+        valid_date: str,
     ) -> CalibratedForecast | None:
-        key = K.ensemble(station, target)
+        """Read the per-day calibrated forecast for ``(station, target, valid_date)``.
+
+        ``valid_date`` is a required ISO ``YYYY-MM-DD`` string. No fallback to
+        the legacy date-less key is performed: a miss returns ``None``.
+        """
+        key = K.ensemble(station, target, valid_date)
         payload = _loads(self.conn.get(key))
         if not payload or not _check_schema(payload, key):
             return None
@@ -135,7 +141,20 @@ class RedisClient:
         forecast: CalibratedForecast,
         target: str,
     ) -> None:
-        key = K.ensemble(forecast.station, target)
+        """Write the per-day calibrated forecast.
+
+        The Redis key is derived from ``forecast.valid_date`` to guarantee the
+        writer and reader agree on which day the forecast belongs to. An empty
+        ``valid_date`` is treated as a programmer error and raises
+        ``ValueError`` — ingestion must populate it from ``EnsembleKey.valid_date``
+        before publishing (see ``emos_predict._predict_one``).
+        """
+        if not forecast.valid_date:
+            raise ValueError(
+                "set_calibrated_forecast: CalibratedForecast.valid_date is empty — "
+                "ingestion must set it from EnsembleKey.valid_date before publishing."
+            )
+        key = K.ensemble(forecast.station, target, forecast.valid_date)
         self.conn.set(key, _dumps(forecast), ex=settings.REDIS_TTL_ENSEMBLE)
 
     # ---- METAR history (Agent 1 → Agent 2, 4) ----

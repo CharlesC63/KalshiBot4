@@ -23,6 +23,7 @@ from moto import mock_aws
 from kalshibot4.agents.ingestion import emos_predict
 from kalshibot4.agents.ingestion.ensemble_fetcher import EnsembleKey
 from kalshibot4.shared.models import EMOSParams, EMOSParamsV2, EnsemblePercentiles
+from kalshibot4.shared.redis import keys as K
 from kalshibot4.shared.redis.client import RedisClient
 from kalshibot4.shared.s3.client import S3Client
 
@@ -69,8 +70,8 @@ async def test_predict_and_publish_with_redis_params(rc: RedisClient) -> None:
     assert key in out
     # mu_cal = 1.0 + 1.05 * 72 = 76.6
     assert out[key].mu_cal == pytest.approx(76.6, abs=1e-6)
-    # Redis should now carry the forecast.
-    loaded = rc.get_calibrated_forecast("KNYC", "max")
+    # Redis should now carry the forecast under the per-day key.
+    loaded = rc.get_calibrated_forecast("KNYC", "max", "2026-04-18")
     assert loaded is not None
     assert loaded.mu_cal == pytest.approx(76.6, abs=1e-6)
 
@@ -176,6 +177,62 @@ async def test_v2_missing_falls_back_to_v1(rc: RedisClient, s3: S3Client) -> Non
     assert key in out
     # v1 identity check: mu_cal = 1.0 + 1.05 * 72 = 76.6
     assert out[key].mu_cal == pytest.approx(76.6, abs=1e-6)
+
+
+@pytest.mark.asyncio
+async def test_predict_and_publish_writes_per_day_keys(rc: RedisClient) -> None:
+    """Regression test for incident 2026-05-26.
+
+    Pre-fix, ``predict_and_publish`` for 7 different ``valid_date``s wrote
+    to a single ``ensemble:KNYC:max`` Redis key — the last day clobbered
+    all previous days. After the fix, each (station, target, valid_date)
+    triple must end up at its own key.
+    """
+    params = EMOSParams(a=1.0, b=1.05, c=0.5, d=1.1, station="KNYC", target="max")
+    rc.set_emos_params(params)
+
+    valid_dates = [
+        "2026-04-18",
+        "2026-04-19",
+        "2026-04-20",
+        "2026-04-21",
+        "2026-04-22",
+        "2026-04-23",
+        "2026-04-24",
+    ]
+    payload = {
+        EnsembleKey("KNYC", "max", d): EnsemblePercentiles(
+            station="KNYC",
+            target="max",
+            valid_date=d,
+            p10=70.0,
+            p25=71.0,
+            p50=72.0,
+            p75=73.0,
+            p90=74.0,
+            mean=72.0,
+            std=2.0,
+            n_members=164,
+        )
+        for d in valid_dates
+    }
+
+    out = await emos_predict.predict_and_publish(rc, payload)
+    assert len(out) == len(valid_dates)
+
+    # All 7 keys must exist independently under the per-day schema.
+    for d in valid_dates:
+        assert rc.conn.exists(K.ensemble("KNYC", "max", d)), (
+            f"missing per-day key for {d}"
+        )
+        loaded = rc.get_calibrated_forecast("KNYC", "max", d)
+        assert loaded is not None
+        assert loaded.valid_date == d
+
+    # And the legacy date-less key must NOT have been written.
+    assert not rc.conn.exists("ensemble:KNYC:max"), (
+        "legacy date-less key must not be produced under the new schema"
+    )
 
 
 @pytest.mark.asyncio

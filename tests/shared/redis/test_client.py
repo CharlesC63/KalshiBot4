@@ -54,7 +54,7 @@ def _metar(ts: datetime, temp_f: float = 70.0) -> MetarObs:
 def test_calibrated_forecast_roundtrip(rc: RedisClient) -> None:
     fc = _forecast()
     rc.set_calibrated_forecast(fc, target="max")
-    out = rc.get_calibrated_forecast("KNYC", "max")
+    out = rc.get_calibrated_forecast("KNYC", "max", "2026-04-18")
     assert out is not None
     assert out.mu_cal == 85.0
     assert out.sigma_cal == 2.0
@@ -63,13 +63,88 @@ def test_calibrated_forecast_roundtrip(rc: RedisClient) -> None:
 
 
 def test_calibrated_forecast_missing_returns_none(rc: RedisClient) -> None:
-    assert rc.get_calibrated_forecast("KNYC", "max") is None
+    assert rc.get_calibrated_forecast("KNYC", "max", "2026-04-18") is None
 
 
 def test_calibrated_forecast_ttl_set(rc: RedisClient) -> None:
     rc.set_calibrated_forecast(_forecast(), target="max")
-    ttl = rc.conn.ttl(K.ensemble("KNYC", "max"))
+    ttl = rc.conn.ttl(K.ensemble("KNYC", "max", "2026-04-18"))
     assert 0 < ttl <= settings.REDIS_TTL_ENSEMBLE
+
+
+# ---- Date-keyed schema regression tests (incident 2026-05-26) ----
+#
+# These three tests pin the invariants that the
+# ``fix/ensemble-date-keyed-schema`` patch is meant to enforce. See
+# ``dev1_audit.md`` section 7 (Tests 1-3) for the rationale.
+
+
+def test_calibrated_forecast_two_dates_coexist(rc: RedisClient) -> None:
+    """Two forecasts for the same (station, target) on different days must
+    both be retrievable independently — they cannot overwrite one another.
+    Pre-fix, both writes collapsed onto a single ``ensemble:KNYC:max`` key
+    and the second clobbered the first.
+    """
+    fc_d1 = CalibratedForecast(
+        mu_cal=50.0,
+        sigma_cal=2.0,
+        params_used=EMOSParams(station="KNYC", target="max"),
+        valid_date="2026-05-26",
+        station="KNYC",
+        grand_ensemble_mean=50.0,
+        grand_ensemble_std=2.0,
+    )
+    fc_d2 = CalibratedForecast(
+        mu_cal=90.0,
+        sigma_cal=3.0,
+        params_used=EMOSParams(station="KNYC", target="max"),
+        valid_date="2026-05-27",
+        station="KNYC",
+        grand_ensemble_mean=90.0,
+        grand_ensemble_std=3.0,
+    )
+    rc.set_calibrated_forecast(fc_d1, target="max")
+    rc.set_calibrated_forecast(fc_d2, target="max")
+
+    out_d1 = rc.get_calibrated_forecast("KNYC", "max", "2026-05-26")
+    out_d2 = rc.get_calibrated_forecast("KNYC", "max", "2026-05-27")
+    assert out_d1 is not None and out_d1.mu_cal == 50.0
+    assert out_d2 is not None and out_d2.mu_cal == 90.0
+    # And the underlying keys must actually be different.
+    assert K.ensemble("KNYC", "max", "2026-05-26") != K.ensemble(
+        "KNYC", "max", "2026-05-27"
+    )
+
+
+def test_set_calibrated_forecast_rejects_missing_valid_date(
+    rc: RedisClient,
+) -> None:
+    """Writer-side guard: a ``CalibratedForecast`` with an empty
+    ``valid_date`` must raise rather than silently produce a malformed key.
+    """
+    bad = CalibratedForecast(
+        mu_cal=85.0,
+        sigma_cal=2.0,
+        params_used=EMOSParams(station="KNYC", target="max"),
+        valid_date="",  # the bug surface
+        station="KNYC",
+        grand_ensemble_mean=85.0,
+        grand_ensemble_std=2.0,
+    )
+    with pytest.raises(ValueError, match="valid_date is empty"):
+        rc.set_calibrated_forecast(bad, target="max")
+
+
+def test_get_calibrated_forecast_wrong_date_returns_none(
+    rc: RedisClient,
+) -> None:
+    """No silent cross-day fallback: a read against the wrong date must miss,
+    even if a forecast exists for the same (station, target) on another day.
+    """
+    rc.set_calibrated_forecast(_forecast(), target="max")  # valid_date 2026-04-18
+    assert rc.get_calibrated_forecast("KNYC", "max", "2026-06-01") is None
+    # Sanity check: the right day still resolves.
+    assert rc.get_calibrated_forecast("KNYC", "max", "2026-04-18") is not None
 
 
 def test_metar_history_roundtrip(rc: RedisClient) -> None:
@@ -268,10 +343,10 @@ def test_active_tickers(rc: RedisClient) -> None:
 def test_schema_version_mismatch_skips(rc: RedisClient) -> None:
     # Manually plant a v0 payload — client should refuse it.
     rc.conn.set(
-        K.ensemble("KNYC", "max"),
+        K.ensemble("KNYC", "max", "2026-04-18"),
         '{"mu_cal":85,"sigma_cal":2,"schema_version":"0"}',
     )
-    assert rc.get_calibrated_forecast("KNYC", "max") is None
+    assert rc.get_calibrated_forecast("KNYC", "max", "2026-04-18") is None
 
 
 def test_dumps_helper_carries_schema_version() -> None:

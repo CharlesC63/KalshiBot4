@@ -6,7 +6,9 @@ from kalshibot4.shared.redis import keys as K
 
 
 def test_ensemble_key() -> None:
-    assert K.ensemble("KNYC", "max") == "ensemble:KNYC:max"
+    assert (
+        K.ensemble("KNYC", "max", "2026-04-18") == "ensemble:KNYC:max:2026-04-18"
+    )
 
 
 def test_metar_key() -> None:

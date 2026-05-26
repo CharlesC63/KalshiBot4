@@ -105,7 +105,7 @@ def test_forecast_flow_agent1_to_agent2(redis: RedisClient) -> None:
     )
     redis.set_metar_history("KNYC", [metar])
 
-    got = redis.get_calibrated_forecast("KNYC", "max")
+    got = redis.get_calibrated_forecast("KNYC", "max", "2026-04-19")
     assert got is not None
     assert got.mu_cal == pytest.approx(72.5)
     assert got.prob_above(70.0) > 0.7  # downstream method Agent 2 will call
@@ -113,6 +113,38 @@ def test_forecast_flow_agent1_to_agent2(redis: RedisClient) -> None:
     metars = redis.get_metar("KNYC")
     assert len(metars) == 1
     assert metars[0].temp_f == pytest.approx(71.0)
+
+
+def test_forecast_flow_per_day_isolation(redis: RedisClient) -> None:
+    """Regression test for incident 2026-05-26.
+
+    Write three days of forecasts through the Agent 1 → Redis writer; assert
+    that each day's read returns exactly that day's payload and never
+    cross-contaminates. Pre-fix, all three writes collapsed to a single key.
+    """
+    params = EMOSParams(station="KNYC", target="max", fitted_date="2026-04-18")
+    days = {
+        "2026-04-18": 70.0,
+        "2026-04-19": 80.0,
+        "2026-04-20": 90.0,
+    }
+    for valid_date, mu in days.items():
+        redis.set_calibrated_forecast(
+            CalibratedForecast(
+                mu_cal=mu,
+                sigma_cal=2.0,
+                params_used=params,
+                valid_date=valid_date,
+                station="KNYC",
+            ),
+            "max",
+        )
+
+    for valid_date, expected_mu in days.items():
+        got = redis.get_calibrated_forecast("KNYC", "max", valid_date)
+        assert got is not None, f"no forecast for {valid_date}"
+        assert got.mu_cal == pytest.approx(expected_mu)
+        assert got.valid_date == valid_date
 
 
 # ---- 3: Agent 4 -> Agent 2 alpha weights flow --------------------------------

@@ -145,10 +145,21 @@ async def _decide_and_execute_inner(
 
     target = "max" if structure.market_type == "high_temp" else "min"
 
-    forecast = await asyncio.to_thread(context.redis.get_calibrated_forecast, station, target)
+    # Thread the market's settlement date through to the Redis read so we
+    # cannot pick up yesterday's (or any other day's) forecast for today's
+    # ticker. See incident 2026-05-26 / dev1_audit.md §5.
+    valid_date = structure.target_date.isoformat()
+    forecast = await asyncio.to_thread(
+        context.redis.get_calibrated_forecast,
+        station,
+        target,
+        valid_date,
+    )
     if forecast is None:
         return _reject(
-            ticker, "no_forecast", f"no CalibratedForecast in Redis for {station}/{target}"
+            ticker,
+            "no_forecast",
+            f"no CalibratedForecast in Redis for {station}/{target}@{valid_date}",
         )
 
     # Apply live alpha weights to the registry before computing.

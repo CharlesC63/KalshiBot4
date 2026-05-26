@@ -46,8 +46,20 @@ PENDING_ORDERS_KEY = "pending_orders"
 ACTIVE_TICKERS_KEY = "active_tickers"
 
 
-def ensemble(station: str, target: str) -> str:
-    return f"{ENSEMBLE_PREFIX}{station}:{target}"
+def ensemble(station: str, target: str, valid_date: str) -> str:
+    """Build the per-day calibrated-forecast Redis key.
+
+    ``valid_date`` must be an ISO ``YYYY-MM-DD`` string. Callers thread it
+    from ``EnsembleKey.valid_date`` (writer side, via
+    ``CalibratedForecast.valid_date``) or ``structure.target_date.isoformat()``
+    (reader side, in ``decision_pipeline``).
+
+    This parameter is intentionally required (no default) — a defaulted
+    empty string would silently rebuild the legacy ``ensemble:{station}:{target}``
+    key and re-introduce the forecast/market date-mismatch bug from the
+    2026-05-26 incident. See ``dev1_audit.md`` §5.
+    """
+    return f"{ENSEMBLE_PREFIX}{station}:{target}:{valid_date}"
 
 
 def metar(station: str) -> str:

@@ -32,13 +32,23 @@ def context(rc: RedisClient) -> DecisionContext:
     return build_default_context(rc)
 
 
-def _seed_forecast(rc: RedisClient, mu: float = 90.0, sigma: float = 2.0) -> None:
-    """Seed a CalibratedForecast in Redis — mu=90F, sigma=2F, KNYC max."""
+def _seed_forecast(
+    rc: RedisClient,
+    mu: float = 90.0,
+    sigma: float = 2.0,
+    valid_date: str = "2026-04-18",
+) -> None:
+    """Seed a CalibratedForecast in Redis — mu=90F, sigma=2F, KNYC max.
+
+    ``valid_date`` must match the date embedded in the test ticker
+    (``KXHIGHNY-26APR18-T85`` → ``2026-04-18``) for the read in
+    ``decision_pipeline._decide_and_execute_inner`` to hit.
+    """
     fc = CalibratedForecast(
         mu_cal=mu,
         sigma_cal=sigma,
         params_used=EMOSParams(station="KNYC", target="max", crps_score=1.0),
-        valid_date="2026-04-18",
+        valid_date=valid_date,
         station="KNYC",
         grand_ensemble_mean=mu,
         grand_ensemble_std=sigma,
@@ -222,3 +232,44 @@ async def test_cooldown_blocks_rerun(
     result = await decide_and_execute("KXHIGHNY-26APR18-T85", _book(), context)
     assert result is None
     assert placed_orders == []
+
+
+# ---- Date-keyed schema regression (incident 2026-05-26) ----
+
+
+async def test_decision_uses_target_date_not_today(
+    rc: RedisClient,
+    context: DecisionContext,
+    placed_orders: list[dict],
+) -> None:
+    """Regression test for incident 2026-05-26.
+
+    Mirrors the Miami B88.5 incident pattern: seed two forecasts — one for
+    the ticker's actual settlement date (cold, mu=50) and one for some
+    other day (hot, mu=90). The decision pipeline must read the forecast
+    for ``structure.target_date`` (2026-04-18), not whatever else is in
+    Redis. Pre-fix, both writes hit ``ensemble:KNYC:max`` and the second
+    silently won.
+    """
+    # Forecast for the ticker's actual date — cold, no edge against T85.
+    _seed_forecast(rc, mu=50.0, sigma=2.0, valid_date="2026-04-18")
+    # Forecast for a different date — hot, strong YES edge against T85.
+    # Under the OLD broken schema, this would overwrite the 04-18 entry.
+    _seed_forecast(rc, mu=90.0, sigma=1.5, valid_date="2026-04-21")
+
+    rsr.set_bankroll(rc, 100_000)
+
+    # Ticker settles 2026-04-18 — the reader must pull the mu=50 forecast.
+    result = await decide_and_execute("KXHIGHNY-26APR18-T85", _book(bid=40, ask=50), context)
+
+    # mu=50 vs threshold 85 → p_yes very low; no YES order should fire
+    # (and certainly not a strong YES order keyed off the wrong-day mu=90).
+    # The pipeline may either reject (None) or take the opposite (NO) side;
+    # in any case the order, if placed, must NOT be a strong buy_yes derived
+    # from the wrong-day mu=90.
+    if result is not None and result.side == "buy_yes":
+        pytest.fail(
+            "Decision pipeline picked up the wrong-day forecast (mu=90 from "
+            "2026-04-21) instead of the ticker's actual settlement-date "
+            "forecast (mu=50 from 2026-04-18). This is the 2026-05-26 bug."
+        )
