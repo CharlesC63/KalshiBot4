@@ -203,9 +203,21 @@ class ExitManager:
                 return None
 
             target = "max" if structure.market_type == "high_temp" else "min"
-            forecast = self.context.redis.get_calibrated_forecast(station, target)
+            # Thread the market's settlement date through to the Redis read
+            # so the exit-side re-forecast can never pick up a different-day
+            # forecast. The ``structure.target_date is None`` guard a few
+            # lines up makes ``.isoformat()`` safe. Incident 2026-05-26 §5.
+            valid_date = structure.target_date.isoformat()
+            forecast = self.context.redis.get_calibrated_forecast(
+                station, target, valid_date
+            )
             if forecast is None:
-                logger.debug("ExitManager.reforecast: no forecast for {}/{}", station, target)
+                logger.debug(
+                    "ExitManager.reforecast: no forecast for {}/{}@{}",
+                    station,
+                    target,
+                    valid_date,
+                )
                 return None
 
             _apply_live_alpha_weights(self.context)
