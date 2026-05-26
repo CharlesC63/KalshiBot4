@@ -263,3 +263,29 @@ stale tests; do **not** combine that with deploy-pipeline changes.
 - This task's report:  `kb4_audit/incident_2026_05_26/dev4_cicd_report.md`
 - Archive of old main: branch `archive/main-pre-2026-05-26`,
   tag `archive/main-pre-2026-05-26-tag` (both at commit `193a56e`)
+
+---
+
+## Drift-check PAT (Secrets Manager)
+
+`scripts/ops/drift_check.sh` clones the repo at the recorded `.git_sha` to
+compute a reference hash. Because the repo is private, it needs a GitHub PAT:
+
+- **Secret name (default):** `kb4/drift-check/github-pat` (override with
+  `KB4_DRIFT_PAT_SECRET` env).
+- **Secret value:** JSON `{"github_pat":"ghp_..."}`
+- **PAT scope:** fine-grained, **Contents: Read** on `CharlesC63/KalshiBot4`.
+
+The EC2 instance roles (`kalshibot4-staging-trading`,
+`kalshibot4-staging-ingestion`) have read access to this secret via the
+managed policy `kalshibot4-staging-secrets-read`.
+
+To rotate the PAT:
+
+```bash
+aws secretsmanager put-secret-value \
+  --secret-id kb4/drift-check/github-pat \
+  --secret-string '{"github_pat":"ghp_new_value"}'
+```
+
+No EC2 restart needed — the script reads the secret on each run.
