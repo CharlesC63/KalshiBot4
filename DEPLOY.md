@@ -99,8 +99,28 @@ minimum:
 
 Environment (Settings → Environments → `production`):
 
-- Required reviewers: at least one human operator
+- Required reviewers: at least one human operator (**critical** — without this
+  the deploy job runs immediately on every merge to main)
 - (Optional) wait timer, deployment branches `main` only
+
+### EC2 instance roles
+
+The deploy script runs on the EC2 (invoked by SSM) and must be able to read
+the tarball from S3 from the EC2 itself. Both `i-07d83e38740dcd7c0`
+(ingestion) and `i-0a1a161cc85220ef7` (trading) currently lack this. Add to
+the attached instance role:
+
+```
+{
+  "Effect": "Allow",
+  "Action": ["s3:GetObject"],
+  "Resource": "arn:aws:s3:::kalshibot4-staging/main/*"
+}
+```
+
+If instance-role changes are blocked, an alternative is to inject
+`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` into the SSM `commands` payload
+before the `aws s3 cp` — but that's a fallback, not the recommended path.
 
 ---
 

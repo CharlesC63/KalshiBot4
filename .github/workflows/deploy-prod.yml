@@ -114,6 +114,12 @@ jobs:
     runs-on: ubuntu-latest
     environment: production   # gates on configured reviewers
     steps:
+      - name: Checkout (for build_ssm_payload.sh helper)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          fetch-depth: 1
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -128,34 +134,15 @@ jobs:
         run: |
           set -euo pipefail
           echo "Deploying SHA=$SHA to ingestion (${INGEST_INSTANCE})"
-          # The deploy script self-bootstraps: it is the FIRST file extracted from
-          # the tarball into a temp dir, then executed. This avoids relying on a
-          # pre-existing copy in /opt/kalshibot4 (chicken/egg on day-1 deploy).
-          read -r -d '' SSM_BOOTSTRAP <<EOF || true
-          set -euo pipefail
-          T=\$(mktemp -d)
-          aws s3 cp s3://${S3_BUCKET}/main/${SHA}.tar.gz "\$T/kb4.tar.gz" --region ${AWS_REGION}
-          ACT=\$(md5sum "\$T/kb4.tar.gz" | awk '{print \$1}')
-          [ "\$ACT" = "${MD5}" ] || { echo md5_mismatch_expected_${MD5}_actual_\$ACT; exit 2; }
-          tar -xzf "\$T/kb4.tar.gz" -C "\$T" scripts/deploy/deploy_prod.sh
-          chmod +x "\$T/scripts/deploy/deploy_prod.sh"
-          "\$T/scripts/deploy/deploy_prod.sh" ingestion ${SHA} ${MD5}
-          EOF
-          # Encode payload safely as JSON.
-          payload=$(python3 -c 'import json,sys; print(json.dumps({"commands":[sys.stdin.read()]}))' <<< "$SSM_BOOTSTRAP")
+          # The deploy script self-bootstraps: extract it from the tarball into
+          # a tempdir on the EC2, then exec. Day-1 safe (no pre-existing copy
+          # required under /opt/kalshibot4).
+          ROLE=ingestion ./scripts/deploy/build_ssm_payload.sh \
+            "${INGEST_INSTANCE}" "${SHA}" "${MD5}" "${S3_BUCKET}" "${AWS_REGION}" \
+            > /tmp/ssm-ingest.json
           cmd_id=$(aws ssm send-command \
             --region "${AWS_REGION}" \
-            --instance-ids "${INGEST_INSTANCE}" \
-            --document-name AWS-RunShellScript \
-            --comment "kb4 deploy ${SHA} (ingestion)" \
-            --cli-input-json "$payload" \
-            --query 'Command.CommandId' --output text 2>/dev/null) || \
-          cmd_id=$(aws ssm send-command \
-            --region "${AWS_REGION}" \
-            --instance-ids "${INGEST_INSTANCE}" \
-            --document-name AWS-RunShellScript \
-            --comment "kb4 deploy ${SHA} (ingestion)" \
-            --parameters commands="$SSM_BOOTSTRAP" \
+            --cli-input-json file:///tmp/ssm-ingest.json \
             --query 'Command.CommandId' --output text)
           echo "ssm command: $cmd_id"
           # Wait for completion (timeout 10 min).
@@ -188,30 +175,12 @@ jobs:
         run: |
           set -euo pipefail
           echo "Deploying SHA=$SHA to trading (${TRADING_INSTANCE})"
-          read -r -d '' SSM_BOOTSTRAP <<EOF || true
-          set -euo pipefail
-          T=\$(mktemp -d)
-          aws s3 cp s3://${S3_BUCKET}/main/${SHA}.tar.gz "\$T/kb4.tar.gz" --region ${AWS_REGION}
-          ACT=\$(md5sum "\$T/kb4.tar.gz" | awk '{print \$1}')
-          [ "\$ACT" = "${MD5}" ] || { echo md5_mismatch_expected_${MD5}_actual_\$ACT; exit 2; }
-          tar -xzf "\$T/kb4.tar.gz" -C "\$T" scripts/deploy/deploy_prod.sh
-          chmod +x "\$T/scripts/deploy/deploy_prod.sh"
-          "\$T/scripts/deploy/deploy_prod.sh" trading ${SHA} ${MD5}
-          EOF
-          payload=$(python3 -c 'import json,sys; print(json.dumps({"commands":[sys.stdin.read()]}))' <<< "$SSM_BOOTSTRAP")
+          ROLE=trading ./scripts/deploy/build_ssm_payload.sh \
+            "${TRADING_INSTANCE}" "${SHA}" "${MD5}" "${S3_BUCKET}" "${AWS_REGION}" \
+            > /tmp/ssm-trade.json
           cmd_id=$(aws ssm send-command \
             --region "${AWS_REGION}" \
-            --instance-ids "${TRADING_INSTANCE}" \
-            --document-name AWS-RunShellScript \
-            --comment "kb4 deploy ${SHA} (trading)" \
-            --cli-input-json "$payload" \
-            --query 'Command.CommandId' --output text 2>/dev/null) || \
-          cmd_id=$(aws ssm send-command \
-            --region "${AWS_REGION}" \
-            --instance-ids "${TRADING_INSTANCE}" \
-            --document-name AWS-RunShellScript \
-            --comment "kb4 deploy ${SHA} (trading)" \
-            --parameters commands="$SSM_BOOTSTRAP" \
+            --cli-input-json file:///tmp/ssm-trade.json \
             --query 'Command.CommandId' --output text)
           echo "ssm command: $cmd_id"
           aws ssm wait command-executed \
