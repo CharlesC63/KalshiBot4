@@ -174,9 +174,9 @@ def realised_pnl_per_row(
     """Per-decision P&L if the bot traded sign(signal) at |signal| >= fire_threshold.
 
     Kalshi binary economics, per $1 stake:
-      * buy YES: win → +(1 − entry); loss → −entry
-      * buy NO : win → +entry;       loss → −(1 − entry)
-      * +2¢ slippage against us on entry
+      * buy YES: win -> +(1 - entry); loss -> -entry
+      * buy NO : win -> +entry;       loss -> -(1 - entry)
+      * +2c slippage against us on entry
       * 7% taker fee on profit (winners only)
       * 70% fill rate; non-fills return 0
 

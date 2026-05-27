@@ -200,7 +200,7 @@ def is_pending_order(rc: RedisClient, ticker: str) -> bool:
     """Defect A dedup gate: True iff we have at least one in-flight order on `ticker`."""
     try:
         count = rc.conn.scard(_pending_orders_ticker_key(ticker))
-    except Exception as exc:  # noqa: BLE001 — Redis blip must never block the pipeline
+    except Exception as exc:
         logger.warning("is_pending_order: SCARD failed for {}: {}", ticker, exc)
         return False
     return int(count or 0) > 0
@@ -208,7 +208,7 @@ def is_pending_order(rc: RedisClient, ticker: str) -> bool:
 
 def rebuild_pending_orders_from_kalshi(
     rc: RedisClient,
-    orders: "list",
+    orders: list,
 ) -> None:
     """Rebuild `pending_orders:{ticker}` keys from authoritative Kalshi state.
 
@@ -236,7 +236,7 @@ def rebuild_pending_orders_from_kalshi(
     pattern = f"{K.PENDING_ORDERS_KEY}:*"
     try:
         existing_keys = list(rc.conn.scan_iter(match=pattern))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("rebuild_pending_orders: scan failed: {}", exc)
         existing_keys = []
 
@@ -252,7 +252,7 @@ def rebuild_pending_orders_from_kalshi(
         pipe.sadd(K.PENDING_ORDERS_KEY, *fresh_master)
     try:
         pipe.execute()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("rebuild_pending_orders: pipeline failed: {}", exc)
 
 

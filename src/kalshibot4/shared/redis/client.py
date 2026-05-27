@@ -284,7 +284,7 @@ class RedisClient:
             if isinstance(raw_type, bytes):
                 raw_type = raw_type.decode()
             key_type = raw_type
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug("TYPE %s failed: %s", key, exc)
         if key_type in ("none", None):
             return None, {}
@@ -353,7 +353,7 @@ class RedisClient:
         if not allow_overwrite_probation:
             try:
                 existing, existing_extras = self._read_alpha_hash(record.signal_id)
-            except Exception:  # noqa: BLE001 — reading is best-effort
+            except Exception:
                 existing, existing_extras = None, {}
             if existing is not None:
                 status = str(existing_extras.get("status", "") or "").lower()

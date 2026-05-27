@@ -166,6 +166,12 @@ ALPHA_SIGNAL_IC = Gauge(
     "Walk-forward IC per signal from the last miner run.",
     ["signal_id"],
 )
+FACTORY_WEEKLY_REGEN_PROMOTED = Gauge(
+    "kb4_factory_weekly_regen_promoted",
+    "1 if the weekly factory regeneration promoted a new alpha set for the "
+    "given week_id, else 0.",
+    ["week_id"],
+)
 
 # ---- Agent 5: Decay Monitor ----
 

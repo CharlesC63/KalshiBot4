@@ -527,7 +527,7 @@ class KalshiWSClient:
         `avg_price_cents`. Returns None when either side of the book is
         empty (no quote yet, or one side has been wiped). `side` selects
         the perspective: "yes" returns mid of yes_bids/yes_asks, "no"
-        returns 100 − mid_yes (Kalshi's complementary YES/NO contract).
+        returns 100 - mid_yes (Kalshi's complementary YES/NO contract).
         """
         ob = self._orderbooks.get(ticker)
         if ob is None:
@@ -538,7 +538,7 @@ class KalshiWSClient:
         if best_bid is None or best_ask is None:
             return None
         try:
-            mid_yes = int(round((int(best_bid) + int(best_ask)) / 2))
+            mid_yes = int(round((int(best_bid) + int(best_ask)) / 2))  # noqa: RUF046 - explicit int cast preserves contract
         except (TypeError, ValueError):
             return None
         if side.lower() == "no":

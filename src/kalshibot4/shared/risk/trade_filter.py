@@ -47,7 +47,7 @@ def _get_limits() -> tuple[int, int, int, int, float]:
             int(_s.MIN_CONTRACTS),
             float(_s.MAX_COST_PER_TICKER_DOLLARS),
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         return (
             MAX_CONCURRENT_POSITIONS,
             MAX_BRACKETS_PER_CITY_DATE,

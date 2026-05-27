@@ -54,7 +54,7 @@ def send_notification(
     }
     try:
         line = json.dumps(payload, separators=(",", ":"))
-    except Exception:  # noqa: BLE001 - must never raise from a notify call
+    except Exception:
         line = json.dumps(
             {"title": title, "body": body, "tags_error": True},
             separators=(",", ":"),
@@ -69,6 +69,6 @@ def send_notification(
         conn = getattr(redis_client, "conn", redis_client)
         conn.lpush(NOTIFICATIONS_REDIS_KEY, line)
         conn.ltrim(NOTIFICATIONS_REDIS_KEY, 0, NOTIFICATIONS_MAX_ENTRIES - 1)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         # Notifications must never break the caller.
         logger.warning("send_notification: redis LPUSH failed: {}", exc)
