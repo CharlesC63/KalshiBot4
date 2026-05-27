@@ -21,7 +21,20 @@ from scipy.optimize import minimize  # type: ignore[import-not-found]
 from kalshibot4.shared.calibration.emos import EPSILON, crps_gaussian_batch
 from kalshibot4.shared.models import EMOSParams
 
+# Coefficient input shape accepted by ``_coerce_coefficients``: either an
+# ``EMOSParamsV2``-like object with a ``coefficients`` dict, a raw JSON dict,
+# or ``None`` (when no incumbent has been written yet).
+_RawCoefficients = dict | object | None
+
 MIN_TRAINING_SAMPLES = 5
+# Holdout window size used by the weekly deep-refit gate; mirrors the
+# value defined in alpha_miner/weekly_regen.py so refit consumers can
+# import it from a single place.
+HOLDOUT_DAYS = 7
+# Holdout improvement ratio used by the weekly deep-refit gate: a new
+# fit is marked "improved" only when its holdout CRPS is at least 5%
+# lower than the incumbent's (i.e. new < 0.95 * old).
+HOLDOUT_MIN_IMPROVEMENT_RATIO = 0.95
 
 
 def fit(
@@ -90,6 +103,69 @@ def fit(
         f"c={params.c:.4f} d={params.d:.4f} CRPS={params.crps_score:.4f} n={n}"
     )
     return params
+
+
+# ---------- Weekly deep-refit helpers (Agent 3 / orchestrator) ----------
+
+
+def _coerce_coefficients(raw: _RawCoefficients) -> dict[str, float] | None:
+    """Normalise an S3-loaded EMOSParamsV2 payload to a ``dict[str, float]``.
+
+    Accepts the raw value returned by ``S3Client.get_emos_params_v2_raw``:
+    a JSON dict, an :class:`EMOSParamsV2` instance, or ``None`` when no
+    incumbent coefficients exist for this (station, target) yet. Returns
+    ``None`` in the missing/empty case so the caller can branch on
+    "first run vs. holdout-compare" cleanly.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        coefs = raw.get("coefficients", raw)
+    else:
+        coefs = getattr(raw, "coefficients", None)
+    if not coefs:
+        return None
+    return {str(k): float(v) for k, v in dict(coefs).items()}
+
+
+def score_v2_holdout_crps(
+    coefficients: dict[str, float],
+    ensemble_means: np.ndarray,
+    ensemble_stds: np.ndarray,
+    doy: np.ndarray,
+    observations: np.ndarray,
+) -> float:
+    """Score mean Gaussian CRPS for a set of EMOS v2 seasonal coefficients
+    on a holdout window.
+
+    Imported lazily from ``shared.calibration.v2`` to keep this module's
+    import graph cheap when the v2 path isn't exercised (e.g. v1 unit tests).
+    """
+    from kalshibot4.shared.calibration.v2.covariates import (
+        build_mean_design_matrix,
+        build_variance_design_matrix,
+        feature_names_mean,
+        feature_names_variance,
+    )
+
+    means = np.asarray(ensemble_means, dtype=np.float64)
+    stds = np.asarray(ensemble_stds, dtype=np.float64)
+    doy_arr = np.asarray(doy, dtype=np.float64)
+    obs = np.asarray(observations, dtype=np.float64)
+    sigma_sq_ens = stds**2
+
+    x_mu = build_mean_design_matrix(means, doy_arr, None)
+    z_var = build_variance_design_matrix(sigma_sq_ens, doy_arr, None)
+    mu_names = feature_names_mean(0)
+    var_names = feature_names_variance(0)
+
+    beta = np.array([coefficients.get(k, 0.0) for k in mu_names], dtype=np.float64)
+    gamma = np.array([coefficients.get(k, 0.0) for k in var_names], dtype=np.float64)
+
+    mus = x_mu @ beta
+    sigmas_sq = np.maximum(EPSILON, z_var @ gamma)
+    sigmas = np.sqrt(sigmas_sq)
+    return float(np.mean(crps_gaussian_batch(mus, sigmas, obs)))
 
 
 # ---------- Online-update / health types (Agent 3-internal) ----------

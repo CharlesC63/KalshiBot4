@@ -98,7 +98,7 @@ class ExitManagerLog:
         self.s3_client = s3_client
         try:
             self.local_dir.mkdir(parents=True, exist_ok=True)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("ExitManagerLog: cannot create {}: {}", self.local_dir, exc)
 
     # ----- public API -----
@@ -148,8 +148,8 @@ class ExitManagerLog:
     def _day_key(self, ts_iso: str) -> str:
         try:
             d = datetime.fromisoformat(ts_iso).astimezone(UTC).date()
-        except Exception:  # noqa: BLE001
-            d = date.today()  # noqa: DTZ011
+        except Exception:
+            d = date.today()
         return d.isoformat()
 
     def _append_local(self, ts_iso: str, line: str) -> None:
@@ -157,7 +157,7 @@ class ExitManagerLog:
             path = self.local_dir / f"{self._day_key(ts_iso)}.jsonl"
             with path.open("a", encoding="utf-8") as f:
                 f.write(line + "\n")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("ExitManagerLog: local append failed: {}", exc)
 
     def _append_s3(self, ts_iso: str, line: str) -> None:
@@ -182,5 +182,5 @@ class ExitManagerLog:
                 )
                 if bucket and raw is not None:
                     raw.put_object(Bucket=bucket, Key=key, Body=payload)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("ExitManagerLog: S3 append failed for {}: {}", key, exc)

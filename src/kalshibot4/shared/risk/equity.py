@@ -74,7 +74,7 @@ def position_mark_cents(
     if get_mark_fn is not None:
         try:
             mark = get_mark_fn(position.ticker, position.side)
-        except Exception as exc:  # noqa: BLE001 — mark lookup must never crash risk
+        except Exception as exc:
             logger.warning(
                 "equity: get_mark_fn({}, {}) raised {!r}; using avg_price fallback",
                 position.ticker,
@@ -103,7 +103,7 @@ def positions_market_value_cents(
             continue
         mark = position_mark_cents(pos, get_mark_fn=get_mark_fn)
         total += contracts * mark
-    return int(round(total))
+    return int(round(total))  # noqa: RUF046 - explicit int cast preserves contract
 
 
 def compute_equity_cents(
@@ -142,7 +142,7 @@ def compute_equity_cents(
 
     try:
         positions = get_positions_fn() or []
-    except Exception as exc:  # noqa: BLE001 — position fetch must never crash risk gate
+    except Exception as exc:
         logger.warning(
             "equity: get_positions failed ({!r}); falling back to cash-only equity",
             exc,

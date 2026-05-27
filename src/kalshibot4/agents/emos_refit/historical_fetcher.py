@@ -7,7 +7,7 @@ post-close once the NWS CLI report is in; Agent 3 reads the window here.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import numpy as np
 
@@ -53,3 +53,42 @@ def fetch_training_arrays(
         dtype=np.float64,
     )
     return means, stds, obs
+
+
+def fetch_training_arrays_v2(
+    s3: S3Client,
+    station: str,
+    target: str,
+    window_days: int = 60,
+    now: datetime | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return ``(means, stds, doy, obs)`` for the last ``window_days`` days.
+
+    Sibling of :func:`fetch_training_arrays` for the EMOS v2 seasonal path:
+    adds a per-sample day-of-year array (1-365 inclusive) derived from each
+    sample's ``valid_date`` so the seasonal NGR fitter can build its
+    sin/cos design columns.
+
+    Empty windows return four empty arrays so the caller's MIN_SAMPLES gate
+    short-circuits cleanly.
+    """
+    reference = now or datetime.now(UTC)
+    until_date = reference.date().isoformat()
+    since_date = (reference.date() - timedelta(days=window_days - 1)).isoformat()
+
+    samples = s3.list_training_samples(station, target, since_date, until_date)
+    if not samples:
+        empty = np.array([], dtype=np.float64)
+        return empty, empty.copy(), empty.copy(), empty.copy()
+
+    means = np.array([s.ensemble_mean for s in samples], dtype=np.float64)
+    stds = np.array([s.ensemble_std for s in samples], dtype=np.float64)
+    doy = np.array(
+        [float(date.fromisoformat(s.valid_date).timetuple().tm_yday) for s in samples],
+        dtype=np.float64,
+    )
+    obs = np.array(
+        [float(s.observation if s.observation is not None else 0.0) for s in samples],
+        dtype=np.float64,
+    )
+    return means, stds, doy, obs

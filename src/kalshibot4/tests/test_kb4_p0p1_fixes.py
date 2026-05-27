@@ -9,7 +9,6 @@ all collaborators are stubbed. Run with:
 
 from __future__ import annotations
 
-import asyncio
 import unittest
 from unittest.mock import MagicMock
 
@@ -18,7 +17,6 @@ from kalshibot4.shared.kalshi.client import (
     _parse_order_response,
 )
 from kalshibot4.shared.kalshi.ws import KalshiWSClient
-
 
 # ---------------------------------------------------------------------------
 # Defect D — `_parse_order_response` reads `*_count_fp` correctly
@@ -106,7 +104,7 @@ class _FakeRedisConn:
     def smembers(self, key: str) -> set[str]:
         return set(self.sets.get(key, set()))
 
-    def expire(self, key: str, seconds: int) -> int:  # noqa: ARG002
+    def expire(self, key: str, seconds: int) -> int:
         return 1
 
     def delete(self, key: str) -> int:
@@ -120,7 +118,7 @@ class _FakeRedisConn:
         return list(self.sets)
 
     # pipeline
-    def pipeline(self) -> "_FakePipeline":
+    def pipeline(self) -> _FakePipeline:
         return _FakePipeline(self)
 
 
@@ -130,13 +128,17 @@ class _FakePipeline:
         self._ops: list[tuple] = []
 
     def sadd(self, key, *members):
-        self._ops.append(("sadd", key, members)); return self
+        self._ops.append(("sadd", key, members))
+        return self
     def srem(self, key, *members):
-        self._ops.append(("srem", key, members)); return self
+        self._ops.append(("srem", key, members))
+        return self
     def expire(self, key, seconds):
-        self._ops.append(("expire", key, seconds)); return self
+        self._ops.append(("expire", key, seconds))
+        return self
     def delete(self, key):
-        self._ops.append(("delete", key)); return self
+        self._ops.append(("delete", key))
+        return self
 
     def execute(self) -> list:
         for op in self._ops:
@@ -224,8 +226,9 @@ class GetMidCentsTests(unittest.TestCase):
     def _make_client_with_book(
         self, yes_bids, yes_asks, no_bids_raw=None,
     ) -> KalshiWSClient:
-        from kalshibot4.shared.kalshi.client import Orderbook
         from datetime import datetime
+
+        from kalshibot4.shared.kalshi.client import Orderbook
 
         client = KalshiWSClient(on_orderbook=_no_op)
         ob = Orderbook(
@@ -273,6 +276,7 @@ async def _no_op(_ticker: str, _ob) -> None:
 class ReconcileIntervalTests(unittest.TestCase):
     def test_default_is_300(self) -> None:
         import os
+
         from kalshibot4.agents.trading import reconcile
 
         prev = os.environ.pop("RECONCILE_INTERVAL_SEC", None)
@@ -285,6 +289,7 @@ class ReconcileIntervalTests(unittest.TestCase):
 
     def test_env_override(self) -> None:
         import os
+
         from kalshibot4.agents.trading import reconcile
 
         prev = os.environ.get("RECONCILE_INTERVAL_SEC")
@@ -299,6 +304,7 @@ class ReconcileIntervalTests(unittest.TestCase):
 
     def test_env_invalid_falls_back_to_default(self) -> None:
         import os
+
         from kalshibot4.agents.trading import reconcile
 
         prev = os.environ.get("RECONCILE_INTERVAL_SEC")

@@ -50,7 +50,7 @@ from loguru import logger
 _R3B4_LAST_LOG: dict[str, float] = {}
 _R3B4_LOG_THROTTLE_SEC = 600
 
-from kalshibot4.shared.config import settings
+from kalshibot4.shared.config import settings  # noqa: E402, I001 - kept below module-level rate-limit state
 
 # --- Data Classes ---
 

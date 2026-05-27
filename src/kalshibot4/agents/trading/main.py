@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import signal
 from contextlib import suppress
+from datetime import UTC
 
 from loguru import logger
 
@@ -279,7 +280,7 @@ async def _pending_orders_sync_loop(
             await asyncio.to_thread(
                 rsr.rebuild_pending_orders_from_kalshi, rc, orders or []
             )
-        except Exception as exc:  # noqa: BLE001 — must not crash trading
+        except Exception as exc:
             logger.warning("pending_orders_sync: iteration failed: {}", exc)
             metrics.record_error("trading", "pending_orders_sync")
         try:
@@ -290,7 +291,7 @@ async def _pending_orders_sync_loop(
 
 
 async def _stale_resting_orders_loop(
-    rc: "RedisClient",
+    rc: RedisClient,
     stop_event: asyncio.Event,
     interval_seconds: int = 300,
     grace_seconds: int = 600,  # FIX-R3B-1: shorten grace; Kalshi auto-cancels on close, 10min plenty
@@ -308,7 +309,7 @@ async def _stale_resting_orders_loop(
     loop covers the race where our `pending_orders` set still references
     the order after Kalshi has moved on.
     """
-    from datetime import datetime, timezone
+    from datetime import datetime
     logger.info(
         "stale_resting_orders: loop started (interval={}s, grace={}s)",
         interval_seconds,
@@ -322,7 +323,7 @@ async def _stale_resting_orders_loop(
             orders = await asyncio.to_thread(
                 kalshi_client.get_orders, "resting", None
             )
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             cancelled = 0
             for o in orders or []:
                 ticker = getattr(o, "ticker", "")
@@ -333,7 +334,7 @@ async def _stale_resting_orders_loop(
                     mkt_data = await asyncio.to_thread(
                         kalshi_client._request, "GET", f"/markets/{ticker}"
                     )
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.debug(
                         "stale_resting_orders: market fetch failed for {}: {}",
                         ticker, exc,
@@ -357,7 +358,7 @@ async def _stale_resting_orders_loop(
                     continue
                 try:
                     ok = await asyncio.to_thread(kalshi_client.cancel_order, order_id)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning(
                         "stale_resting_orders: cancel raised for {} on {}: {}",
                         order_id, ticker, exc,
@@ -387,7 +388,7 @@ async def _stale_resting_orders_loop(
                         await asyncio.to_thread(
                             rsr.remove_pending_order, rc, ticker, order_id
                         )
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         logger.debug(
                             "stale_resting_orders: redis cleanup failed for {} on {}: {}",
                             order_id, ticker, exc,
@@ -396,7 +397,7 @@ async def _stale_resting_orders_loop(
                 logger.info(
                     "stale_resting_orders: swept cycle, cancelled={}", cancelled
                 )
-        except Exception as exc:  # noqa: BLE001 — must not crash trading
+        except Exception as exc:
             logger.warning("stale_resting_orders: iteration failed: {}", exc)
             metrics.record_error("trading", "stale_resting_orders")
         try:

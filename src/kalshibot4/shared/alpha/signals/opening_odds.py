@@ -36,7 +36,7 @@ def _redis_load_opening(ticker: str, ctx: dict) -> float | None:
         return None
     try:
         raw = rc.conn.get(f"{_REDIS_KEY_PREFIX}:{ticker}")
-    except Exception:  # noqa: BLE001 — never block alpha on Redis
+    except Exception:
         return None
     if raw is None:
         return None
@@ -44,7 +44,7 @@ def _redis_load_opening(ticker: str, ctx: dict) -> float | None:
         if isinstance(raw, bytes):
             raw = raw.decode()
         return float(raw)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -55,7 +55,7 @@ def _redis_store_opening(ticker: str, price: float, ctx: dict) -> None:
         return
     try:
         rc.conn.setex(f"{_REDIS_KEY_PREFIX}:{ticker}", _REDIS_TTL_SECONDS, str(price))
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
 

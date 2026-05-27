@@ -275,7 +275,7 @@ async def fetch_all_stations(
     forecast_days: int = 7,
     models: tuple[str, ...] = ("gfs_seamless", "ecmwf_ifs025"),
 ) -> dict[str, int]:
-    """Fetch per-model forecasts for every station × model and persist.
+    """Fetch per-model forecasts for every station x model and persist.
 
     Returns ``{"gfs": n_keys_written, "ecmwf": n_keys_written}``.
     """
@@ -318,8 +318,8 @@ async def fetch_all_stations(
 __all__ = [
     "MODEL_SPECS",
     "PER_MODEL_TTL_SEC",
-    "PerModelForecast",
     "TARGETS",
+    "PerModelForecast",
     "fetch_all_stations",
     "redis_key",
 ]

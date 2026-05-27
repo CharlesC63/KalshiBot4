@@ -36,7 +36,6 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Optional
 
 from kalshibot4.shared.alpha.features.library import FeatureDef
 from kalshibot4.shared.alpha.operators import OperatorDef
@@ -48,7 +47,7 @@ from kalshibot4.shared.alpha.registry import SignalFamily, SignalInputs
 # the same shape ``FeatureDef.extract`` would (``float | None``). The default
 # ``None`` provider falls back to the in-library ``FeatureDef.extract`` —
 # i.e. the offline/online path behaves identically unless overridden.
-FeatureProvider = Callable[[str, SignalInputs], Optional[float]]
+FeatureProvider = Callable[[str, SignalInputs], float | None]
 
 
 def _candidate_signal_id(
@@ -143,12 +142,12 @@ class CandidateSignal:
         if self.feature_provider is not None:
             try:
                 v = self.feature_provider(operand.name, inputs)
-            except Exception:  # noqa: BLE001 — provider is user-injectable
+            except Exception:
                 return None
             return None if v is None else float(v)
         try:
             v = operand.extract(inputs)
-        except Exception:  # noqa: BLE001 — offline extract may raise on bad rows
+        except Exception:
             return None
         return None if v is None else float(v)
 
@@ -163,7 +162,7 @@ class CandidateSignal:
         if self.operator.arity == 1:
             try:
                 return self.operator.apply(a)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return None
         b = (
             self._extract_operand(self.operand_b, inputs)
@@ -174,7 +173,7 @@ class CandidateSignal:
             return None
         try:
             return self.operator.apply(a, b)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return None
 
     # -----------------------------------------------------------------

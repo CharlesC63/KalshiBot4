@@ -20,7 +20,6 @@ production writer and the migration script can use them.
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 

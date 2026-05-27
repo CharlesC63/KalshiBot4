@@ -38,7 +38,7 @@ def _resolved_min_conviction() -> int:
         from kalshibot4.shared.config.settings import settings as _s
 
         env_val = int(_s.MIN_CONVICTION or 0)
-    except Exception:  # noqa: BLE001 — must never block trading
+    except Exception:
         env_val = 0
     return max(MIN_CONVICTION, env_val)
 
