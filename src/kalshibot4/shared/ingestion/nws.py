@@ -354,19 +354,41 @@ def _parse_cli_text(station_icao: str, text: str) -> CLIReport | None:
             except ValueError:
                 pass
 
-    # Extract max temperature
-    max_match = re.search(
-        r"MAXIMUM\s+TEMPERATURE\s*\(F\)\s+(-?\d+)", text, re.IGNORECASE
+    # Extract max/min temperatures.
+    #
+    # FIX-2026-05-27 (kb4_phase4): The previous regex `MAXIMUM\s+TEMPERATURE\s*\(F\)\s+(-?\d+)`
+    # matched the wrong section of the CLI report. NWS CLI text contains TWO sections that
+    # use the literal string "MAXIMUM TEMPERATURE (F)":
+    #
+    #   1. The observed-temperature block at the top, where each line looks like:
+    #          MAXIMUM         80    202 PM  95    1942  76      4       62
+    #      (note: NO "TEMPERATURE (F)" suffix on the line itself; that string is the
+    #       column-header above and the OBSERVED value follows the word MAXIMUM only.)
+    #
+    #   2. The CLIMATE NORMALS FOR TOMORROW block near the bottom, where lines look like:
+    #          MAXIMUM TEMPERATURE (F)   76        93      2006
+    #      Here the integer is the seasonal normal high for the NEXT day.
+    #
+    # The old regex always hit #2, so for ~22+ days every "observation" we patched into
+    # training_samples was actually the climate normal for tomorrow rather than today's
+    # observed value. This silently poisoned the EMOS training corpus (52% of samples had
+    # |corrupted - true| > 0.5°F; 276 samples had >5°F errors).
+    #
+    # The fix constrains the regex to the TEMPERATURE (F) / TODAY observed block, which sits
+    # between the "TEMPERATURE (F)" column header and the next major section (PRECIPITATION).
+    obs_block_match = re.search(
+        r"TEMPERATURE\s*\(F\).*?(?=PRECIPITATION|\Z)",
+        text,
+        re.DOTALL | re.IGNORECASE,
     )
-    if max_match:
-        report.max_temp_f = float(max_match.group(1))
-
-    # Extract min temperature
-    min_match = re.search(
-        r"MINIMUM\s+TEMPERATURE\s*\(F\)\s+(-?\d+)", text, re.IGNORECASE
-    )
-    if min_match:
-        report.min_temp_f = float(min_match.group(1))
+    if obs_block_match:
+        obs_block = obs_block_match.group(0)
+        max_match = re.search(r"^\s*MAXIMUM\s+(-?\d+)", obs_block, re.MULTILINE)
+        if max_match:
+            report.max_temp_f = float(max_match.group(1))
+        min_match = re.search(r"^\s*MINIMUM\s+(-?\d+)", obs_block, re.MULTILINE)
+        if min_match:
+            report.min_temp_f = float(min_match.group(1))
 
     # Extract average temperature
     avg_match = re.search(
