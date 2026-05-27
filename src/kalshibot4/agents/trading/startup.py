@@ -57,7 +57,7 @@ async def reconstruct_state(rc: RedisClient) -> tuple[set[str], LiveRiskState]:
                 "startup.reconcile: failed ({}), falling back to Redis-only state",
                 recon.error,
             )
-    except Exception as exc:  # noqa: BLE001 — must not block boot
+    except Exception as exc:
         logger.exception("startup.reconcile: crashed (swallowed): {}", exc)
 
     tickers = await asyncio.to_thread(rc.get_active_tickers)

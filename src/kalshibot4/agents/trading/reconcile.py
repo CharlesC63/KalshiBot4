@@ -42,21 +42,21 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-UTC = timezone.utc
+UTC = UTC
 
-from loguru import logger
+from loguru import logger  # noqa: E402 - kept below UTC re-export
 
-from kalshibot4.agents.trading import risk_state_redis as rsr
-from kalshibot4.agents.trading.position_sync import (
+from kalshibot4.agents.trading import risk_state_redis as rsr  # noqa: E402
+from kalshibot4.agents.trading.position_sync import (  # noqa: E402
     HELD_POSITIONS_KEY,
     _replace_held_positions,
 )
-from kalshibot4.shared.kalshi import client as kalshi_client
-from kalshibot4.shared.metrics import prometheus as metrics
-from kalshibot4.shared.redis.client import RedisClient
-from kalshibot4.shared.risk.equity import positions_market_value_cents
+from kalshibot4.shared.kalshi import client as kalshi_client  # noqa: E402
+from kalshibot4.shared.metrics import prometheus as metrics  # noqa: E402
+from kalshibot4.shared.redis.client import RedisClient  # noqa: E402
+from kalshibot4.shared.risk.equity import positions_market_value_cents  # noqa: E402
 
 BANKROLL_SOD_KEY = "bankroll_start_of_day_cents"
 BANKROLL_SOD_TTL_SECONDS = 86_400  # 24h
@@ -232,7 +232,7 @@ async def _fetch_kalshi_explained_delta(
         fills = await asyncio.to_thread(
             client.get_fills, window_start_ts, window_end_ts
         )
-    except Exception as exc:  # noqa: BLE001 — fail closed on any REST error
+    except Exception as exc:
         logger.warning("reconcile: get_fills failed ({}); failing closed on classifier", exc)
         metrics.record_error("trading", "reconcile_get_fills")
         return 0, 0, 0, False
@@ -241,7 +241,7 @@ async def _fetch_kalshi_explained_delta(
         settlements = await asyncio.to_thread(
             client.get_settlements, window_start_ts, window_end_ts
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "reconcile: get_settlements failed ({}); failing closed on classifier", exc
         )
@@ -282,18 +282,18 @@ async def reconcile_once(
     # 1. Pull balance (API call, sync → to_thread).
     try:
         balance_dollars: float = await asyncio.to_thread(client.get_balance)
-    except Exception as exc:  # noqa: BLE001 — external API, must not crash
+    except Exception as exc:
         logger.exception("reconcile: get_balance failed: {}", exc)
         metrics.record_error("trading", "reconcile_get_balance")
         result.error = f"get_balance: {exc}"
         return result
 
-    new_bankroll_cents = int(round(balance_dollars * 100))
+    new_bankroll_cents = int(round(balance_dollars * 100))  # noqa: RUF046 - explicit int cast preserves contract
 
     # 2. Pull positions.
     try:
         positions = await asyncio.to_thread(client.get_positions)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("reconcile: get_positions failed: {}", exc)
         metrics.record_error("trading", "reconcile_get_positions")
         result.error = f"get_positions: {exc}"
@@ -324,7 +324,7 @@ async def reconcile_once(
         prev_positions_raw = await asyncio.to_thread(
             rc.get_str, RECONCILE_PREV_POSITIONS_KEY
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("reconcile: Redis read failed: {}", exc)
         metrics.record_error("trading", "reconcile_redis_read")
         result.error = f"redis_read: {exc}"
@@ -370,13 +370,13 @@ async def reconcile_once(
 
     try:
         sod_raw = await asyncio.to_thread(rc.get_str, BANKROLL_SOD_KEY)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("reconcile: could not read {}: {}", BANKROLL_SOD_KEY, exc)
         sod_raw = ""
 
     try:
         equity_sod_raw = await asyncio.to_thread(rc.get_str, EQUITY_SOD_KEY)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("reconcile: could not read {}: {}", EQUITY_SOD_KEY, exc)
         equity_sod_raw = ""
 
@@ -394,7 +394,7 @@ async def reconcile_once(
                 "reconcile: seeded start-of-day bankroll = {}c (TTL 24h)",
                 sod_cents,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("reconcile: could not write {}: {}", BANKROLL_SOD_KEY, exc)
     else:
         try:
@@ -413,11 +413,11 @@ async def reconcile_once(
                     str(sod_cents),
                     BANKROLL_SOD_TTL_SECONDS,
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
     # Equity SoD — seed or backfill.
-    equity_sod_was_just_seeded = not equity_sod_raw
+    equity_sod_was_just_seeded = not equity_sod_raw  # noqa: F841 - kept as a future-use flag
     if not equity_sod_raw:
         equity_sod_cents = new_equity_cents
         # Distinguish "first reconcile ever" (sod_was_just_seeded == True)
@@ -443,7 +443,7 @@ async def reconcile_once(
                 str(equity_sod_cents),
                 EQUITY_SOD_TTL_SECONDS,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("reconcile: could not write {}: {}", EQUITY_SOD_KEY, exc)
     else:
         try:
@@ -462,7 +462,7 @@ async def reconcile_once(
                     str(equity_sod_cents),
                     EQUITY_SOD_TTL_SECONDS,
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
     # 5b. Autonomous deposit / withdrawal classifier — Kalshi-REST backed.
@@ -526,7 +526,7 @@ async def reconcile_once(
     # snapshot); otherwise use "now - 1 hour" as a conservative default.
     try:
         last_ts_raw = await asyncio.to_thread(rc.get_str, RECONCILE_LAST_TS_KEY)
-    except Exception:  # noqa: BLE001
+    except Exception:
         last_ts_raw = ""
     now_ms = int(time.time() * 1000)
     if last_ts_raw:
@@ -726,7 +726,7 @@ async def reconcile_once(
             pipe.execute()
 
         await asyncio.to_thread(_atomic_sod_and_pnl_write)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "reconcile: atomic SoD/daily_pnl write failed: {}; falling back "
             "to non-atomic best-effort writes",
@@ -737,17 +737,17 @@ async def reconcile_once(
             await asyncio.to_thread(
                 rc.set_str, BANKROLL_SOD_KEY, str(sod_cents), BANKROLL_SOD_TTL_SECONDS
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         try:
             await asyncio.to_thread(
                 rc.set_str, EQUITY_SOD_KEY, str(equity_sod_cents), EQUITY_SOD_TTL_SECONDS
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         try:
             await asyncio.to_thread(rc.set_int, "daily_pnl_cents", daily_pnl)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         # Best-effort MtM snapshot writes (same TTL as the atomic path).
         try:
@@ -757,7 +757,7 @@ async def reconcile_once(
                 str(positions_value_cents),
                 RECONCILE_MTM_TTL_SECONDS,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         try:
             await asyncio.to_thread(
@@ -766,14 +766,14 @@ async def reconcile_once(
                 str(new_equity_cents),
                 RECONCILE_MTM_TTL_SECONDS,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     # `bankroll_cents` + peak ratchet (separate from the SoD/daily_pnl
     # atomic block above).
     try:
         await asyncio.to_thread(rsr.set_bankroll, rc, new_bankroll_cents)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("reconcile: set_bankroll failed: {}", exc)
         metrics.record_error("trading", "reconcile_set_bankroll")
         result.error = f"set_bankroll: {exc}"
@@ -782,7 +782,7 @@ async def reconcile_once(
     if added or removed:
         try:
             await asyncio.to_thread(_replace_held_positions, rc, new_held)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("reconcile: replace_held_positions failed: {}", exc)
             metrics.record_error("trading", "reconcile_set_held")
             # Partial success — balance is already updated. Continue.
@@ -817,7 +817,7 @@ async def reconcile_once(
             json.dumps(snapshot, separators=(",", ":")),
             RECONCILE_PREV_POSITIONS_TTL_SECONDS,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "reconcile: could not write {}: {}", RECONCILE_PREV_POSITIONS_KEY, exc
         )
@@ -852,7 +852,7 @@ async def reconcile_once(
         metrics.TRADING_BANKROLL_CENTS.set(new_bankroll_cents)
         metrics.TRADING_DAILY_PNL_CENTS.set(daily_pnl)
         metrics.heartbeat("trading.reconcile")
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
     result.success = True
@@ -889,7 +889,7 @@ async def _reset_sod_baselines(rc: RedisClient, result: ReconcileResult) -> None
 
     The `daily_deployed_cents` reset closes a real bug: without it,
     yesterday's accumulated deployed notional carries into the new UTC
-    day and the 0.7×equity portfolio Kelly cap starves new entries.
+    day and the 0.7*equity portfolio Kelly cap starves new entries.
     There is no `set_daily_deployed` helper in `risk_state_redis.py`
     (only `bump_daily_deployed`), so we write the key directly with the
     same 86_400s TTL `bump_daily_deployed` applies.
@@ -909,7 +909,7 @@ async def _reset_sod_baselines(rc: RedisClient, result: ReconcileResult) -> None
     await asyncio.to_thread(rc.set_int, "daily_pnl_cents", 0)
     # Reset the daily deploy budget too. Without this, yesterday's
     # accumulated deployed notional carries over and starves the
-    # 0.7×equity cap. Preserve the same 24h TTL the bump path uses.
+    # 0.7*equity cap. Preserve the same 24h TTL the bump path uses.
     await asyncio.to_thread(
         rc.conn.set, "daily_deployed_cents", "0", ex=86_400
     )
@@ -989,7 +989,7 @@ async def run_reconcile_loop(
                 # together: daily_pnl is driven by equity_sod, bankroll_sod
                 # is kept in sync for the capital-event classifier. We also
                 # zero `daily_deployed_cents` so yesterday's deploy total
-                # doesn't starve the 0.7×equity cap.
+                # doesn't starve the 0.7*equity cap.
                 try:
                     await _reset_sod_baselines(rc, result)
                     logger.info(
@@ -1000,9 +1000,9 @@ async def run_reconcile_loop(
                         result.new_equity_cents,
                     )
                     last_daily_marker = today_marker
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning("reconcile: failed to reset SoD: {}", exc)
-        except Exception as exc:  # noqa: BLE001 — defensive, reconcile_once should swallow
+        except Exception as exc:
             logger.exception("reconcile: iteration crashed (swallowed): {}", exc)
 
         try:

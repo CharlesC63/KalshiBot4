@@ -259,10 +259,10 @@ async def fetch_all_stations(
 
 
 __all__ = [
-    "NBMForecast",
     "NBM_TTL_SEC",
     "REDIS_PREFIX",
     "TARGETS",
+    "NBMForecast",
     "fetch_all_stations",
     "redis_key",
 ]

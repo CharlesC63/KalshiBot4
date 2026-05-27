@@ -22,6 +22,7 @@ The Kalshi REST call is sync, so it's wrapped in `asyncio.to_thread`.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC
 
 from loguru import logger
 
@@ -49,7 +50,7 @@ def _r3b2_is_closed_pending(ticker: str) -> bool:
     Cached and best-effort: any error returns False (preserve old behavior).
     """
     import time
-    from datetime import datetime, timezone
+    from datetime import datetime
     now_ts = time.time()
     cached = _r3b2_market_cache.get(ticker)
     close_dt = None
@@ -58,7 +59,7 @@ def _r3b2_is_closed_pending(ticker: str) -> bool:
     else:
         try:
             mkt_data = kalshi_client._request("GET", f"/markets/{ticker}")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug("position_sync R3B-2: market fetch failed for {}: {}", ticker, exc)
             return False
         mkt = mkt_data.get("market", {}) if isinstance(mkt_data, dict) else {}
@@ -71,7 +72,7 @@ def _r3b2_is_closed_pending(ticker: str) -> bool:
         _r3b2_market_cache[ticker] = (now_ts, close_dt)
     if close_dt is None:
         return False
-    age = (datetime.now(timezone.utc) - close_dt).total_seconds()
+    age = (datetime.now(UTC) - close_dt).total_seconds()
     return age > R3B2_CLOSE_GRACE_SEC
 
 
@@ -134,7 +135,7 @@ async def reconcile_once(rc: RedisClient) -> None:
             try:
                 if await asyncio.to_thread(_r3b2_is_closed_pending, tk):
                     skipped.add(tk)
-            except Exception as exc:  # noqa: BLE001 — never block on the gate
+            except Exception as exc:
                 logger.debug("position_sync R3B-2: gate raised for {}: {}", tk, exc)
         if skipped:
             new = new - skipped

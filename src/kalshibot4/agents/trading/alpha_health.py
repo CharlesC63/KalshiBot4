@@ -82,7 +82,7 @@ def evaluate_alpha_portfolio(rc: RedisClient) -> AlphaHealth:
     active_count = 0
     sum_abs = 0.0
     source_counts: dict[str, int] = {}
-    for sid, rec in records.items():
+    for _sid, rec in records.items():
         try:
             w = float(getattr(rec, "weight", 0.0) or 0.0)
         except (TypeError, ValueError):
@@ -197,7 +197,7 @@ async def alpha_watchdog_loop(
         # outage that's also dropping packets).
         try:
             health = evaluate_alpha_portfolio(rc)
-        except Exception as exc:  # noqa: BLE001 — must not crash trading
+        except Exception as exc:
             logger.warning(
                 "alpha_watchdog: evaluate failed (treating as unknown, "
                 "de-bounce counter unchanged): {}",

@@ -567,7 +567,7 @@ async def _decide_and_execute_inner(
             dry_run=response.is_dry_run,
         )
         await asyncio.to_thread(context.redis.append_trade, place_record)
-    except Exception as exc:  # noqa: BLE001 — audit write must never block trading
+    except Exception as exc:
         logger.warning("decision_pipeline: place-time trades_log append failed: {}", exc)
 
     # FIX-E (kb4_p1) decision_ctx: persist decision-time context indexed by
@@ -580,7 +580,7 @@ async def _decide_and_execute_inner(
         ctx_key = f"decision_ctx:{place_record.trade_id}"
         ctx_payload = {
             "signal_contributions": dict(combined.signal_breakdown),
-            "conviction": int(round(conviction.total_score)),
+            "conviction": int(round(conviction.total_score)),  # noqa: RUF046 - explicit int cast preserves contract
             "edge_pct": float(combined.raw_edge),
             "dry_run": bool(response.is_dry_run),
             "ticker": ticker,
@@ -594,7 +594,7 @@ async def _decide_and_execute_inner(
             7 * 24 * 3600,  # 7-day TTL
             json.dumps(ctx_payload),
         )
-    except Exception as exc:  # noqa: BLE001 — best effort
+    except Exception as exc:
         logger.warning("decision_pipeline: decision_ctx setex failed: {}", exc)
 
 
@@ -663,7 +663,7 @@ def _resolved_max_edge_abs() -> float:
         from kalshibot4.shared.config.settings import settings as _s
 
         val = float(_s.MAX_EDGE_ABS)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return 0.20
     if val <= 0:
         return 0.20
@@ -680,7 +680,7 @@ def _shadow_mode_enabled() -> bool:
         from kalshibot4.shared.config.settings import settings as _s
 
         return bool(_s.SHADOW_MODE) and bool(_s.DRY_RUN)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -695,7 +695,7 @@ def _asymmetric_cap_params() -> tuple[int, int]:
 
         threshold = int(_s.ASYMMETRIC_PAYOFF_MAX_GAIN_THRESHOLD_CENTS)
         cap = int(_s.ASYMMETRIC_PAYOFF_CAP_NOTIONAL_CENTS)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return 10, 500
     if threshold < 0:
         threshold = 0
@@ -768,17 +768,17 @@ def _apply_asymmetric_payoff_cap(
     logger.warning(json.dumps(payload, separators=(",", ":")))
     try:
         metrics.TRADING_ASYMMETRIC_CAP_APPLIED_TOTAL.labels(side=sized.side).inc()
-    except Exception:  # noqa: BLE001 — metrics must never break trading
+    except Exception:
         pass
 
     sized.contracts = int(capped_contracts)
     # Annotate the risk_controls_applied list so downstream logs/records
     # carry evidence the cap fired on this order.
     try:
-        sized.risk_controls_applied = list(sized.risk_controls_applied) + [
+        sized.risk_controls_applied = list(sized.risk_controls_applied) + [  # noqa: RUF005 - keep explicit list concat to preserve type
             f"asymmetric_payoff_cap:{original_notional_cents}->{capped_notional_cents}"
         ]
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return sized
 
@@ -825,7 +825,7 @@ def _resolved_hours_before_close() -> int:
         from kalshibot4.shared.config.settings import settings as _s
 
         return max(0, int(_s.HOURS_BEFORE_CLOSE or 0))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return 0
 
 
@@ -909,7 +909,7 @@ def _safe_get_metar(rc: RedisClient, station: str) -> list | None:
     """Pull METAR history from Redis; return None on any failure so signals skip gracefully."""
     try:
         obs = rc.get_metar(station)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("metar fetch failed for {}: {}", station, exc)
         return None
     return obs or None

@@ -43,7 +43,7 @@ def _resolved_max_risk_per_trade_dollars() -> float:
         from kalshibot4.shared.config.settings import settings as _s
 
         val = float(_s.MAX_RISK_PER_TRADE or 0.0)
-    except Exception:  # noqa: BLE001
+    except Exception:
         val = 0.0
     return max(0.0, val)
 
@@ -60,7 +60,7 @@ def _resolved_kelly_scale_max() -> float:
         from kalshibot4.shared.config.settings import settings as _s
 
         val = float(_s.KELLY_SCALE_MAX)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return MAX_KELLY_CAP
     if val <= 0:
         return MAX_KELLY_CAP

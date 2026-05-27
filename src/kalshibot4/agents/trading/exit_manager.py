@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -161,7 +161,7 @@ class ExitManager:
         """Read `exit_manager_enabled` from Redis. Missing / bad → False."""
         try:
             raw = self.redis.get_str(KILL_SWITCH_KEY) or ""
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("ExitManager: kill-switch read failed: {}", exc)
             return False
         return raw.strip().lower() in {"1", "true", "yes", "on"}
@@ -240,7 +240,7 @@ class ExitManager:
                     structure.target_date,
                 )
                 self.context.signal_context["settlement_p_yes"] = settlement.p_yes
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.debug("ExitManager.reforecast: settlement prob failed: {}", exc)
 
             metar_obs = _safe_get_metar(self.context.redis, station)
@@ -258,7 +258,7 @@ class ExitManager:
                 forecast_timestamp=fingerprint,
             )
             return float(combined.raw_edge)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("ExitManager.reforecast_edge failed for {}: {}", ticker, exc)
             metrics.record_error("trading", "exit_manager_reforecast")
             return None
@@ -291,7 +291,7 @@ class ExitManager:
         if positions is None:
             try:
                 positions = self.kalshi.get_positions()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("ExitManager.evaluate: get_positions failed: {}", exc)
                 return []
 
@@ -304,7 +304,7 @@ class ExitManager:
             ticker = pos.ticker
             try:
                 ob = orderbook_fetcher(ticker)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "ExitManager.evaluate: get_orderbook failed for {}: {}",
                     ticker,
@@ -422,7 +422,7 @@ class ExitManager:
                     "limit",
                     "sell",
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.exception(
                     "ExitManager: place_order(sell) failed for {}: {}",
                     d.market_ticker,
@@ -467,7 +467,7 @@ class ExitManager:
                 await asyncio.to_thread(
                     rsr.remove_active_ticker, self.redis, d.market_ticker
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "ExitManager: post-exit bookkeeping failed for {}: {}",
                     d.market_ticker,
@@ -493,7 +493,7 @@ class ExitManager:
                 return
             try:
                 await self.run_once()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.exception("ExitManager.loop tick crashed: {}", exc)
                 metrics.record_error("trading", "exit_manager_loop")
             try:
@@ -547,7 +547,7 @@ class ExitManager:
                 redis_client=self.redis,
                 tags={"component": "exit_manager", "count": len(acted)},
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # Notifications MUST NOT break the trading path.
             logger.warning("ExitManager: notification dispatch failed: {}", exc)
 

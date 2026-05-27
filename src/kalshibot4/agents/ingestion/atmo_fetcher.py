@@ -306,7 +306,7 @@ def _build_station_payloads(
     # metar_state: snapshot at the first hourly step.
     metar_state: dict[str, float] = {}
     for var, vals in series.items():
-        for t, v in zip(times, vals, strict=False):
+        for _t, v in zip(times, vals, strict=False):
             if v is None:
                 continue
             try:
@@ -419,7 +419,7 @@ __all__ = [
     "ATMO_TTL_SEC",
     "FEATURE_DATA_PREFIX",
     "METAR_STATE_PREFIX",
-    "fetch_all_stations",
     "feature_data_key",
+    "fetch_all_stations",
     "metar_state_key",
 ]

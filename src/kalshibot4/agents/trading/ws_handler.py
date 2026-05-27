@@ -95,7 +95,7 @@ class WSHandler:
             return None
         try:
             return self._ws_client.get_mid_cents(ticker, side)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug("mark_lookup failed for {} {}: {}", ticker, side, exc)
             return None
 
@@ -214,7 +214,7 @@ class WSHandler:
                 await asyncio.to_thread(
                     rsr.remove_pending_order, self._redis, record.ticker, order_id
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "on_fill: remove_pending_order failed for {} {}: {}",
                     record.ticker, order_id, exc,
@@ -228,9 +228,9 @@ class WSHandler:
         try:
             from kalshibot4.shared.kalshi import client as _kclient
             balance_dollars = await asyncio.to_thread(_kclient.get_balance)
-            balance_cents = int(round(float(balance_dollars) * 100))
+            balance_cents = int(round(float(balance_dollars) * 100))  # noqa: RUF046 - explicit int cast preserves contract
             await asyncio.to_thread(rsr.set_bankroll, self._redis, balance_cents)
-        except Exception as exc:  # noqa: BLE001 — fast-path failure is non-fatal
+        except Exception as exc:
             logger.warning("on_fill: fast-path bankroll refresh failed: {}", exc)
 
     def _build_trade_record(self, data: dict) -> TradeRecord:
@@ -278,8 +278,11 @@ class WSHandler:
         ctx_conviction = int(data.get("conviction", 0))
         ctx_edge = float(data.get("edge_pct", 0.0))
         try:
-            from kalshibot4.shared.config import settings  # local import: avoid circulars on hot path
             import json as _json
+
+            from kalshibot4.shared.config import (
+                settings,  # local import: avoid circulars on hot path
+            )
             if trade_id and self._redis is not None:
                 raw = self._redis.conn.get(f"decision_ctx:{trade_id}")
                 if raw:
