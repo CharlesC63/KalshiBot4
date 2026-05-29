@@ -29,7 +29,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
+import statistics
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
@@ -199,6 +201,34 @@ async def _decide_and_execute_inner(
     await asyncio.to_thread(_apply_live_alpha_weights, context)
 
     market_price_yes = orderbook.mid_price / 100.0 if orderbook.mid_price else 0.5
+
+    # Spread-aware sigma floor: a tightly-calibrated EMOS sigma_cal can imply
+    # near-certainty even when NBM/GFS/ECMWF disagree, so a forecast miss turns
+    # into a large bet in the wrong direction. Floor sigma_cal at
+    # SIGMA_FLOOR_K * inter-model std (needs >=2 finite model means). Done BEFORE
+    # the probability + edge computations so the widened sigma propagates to
+    # both. This only ever raises sigma (lowers confidence/edge), never lowers it.
+    sigma_floor_enabled, sigma_floor_k = _sigma_floor_params()
+    if sigma_floor_enabled:
+        inter_model_std = await asyncio.to_thread(
+            _inter_model_std, context.redis, station, target, valid_date
+        )
+        if inter_model_std is not None:
+            floored_sigma = max(forecast.sigma_cal, sigma_floor_k * inter_model_std)
+            if floored_sigma > forecast.sigma_cal:
+                old_sigma = forecast.sigma_cal
+                forecast.sigma_cal = floored_sigma
+                logger.info(
+                    "SIGMA_FLOOR applied {}/{}@{}: sigma_cal {:.3f} -> {:.3f} "
+                    "(inter_model_std={:.3f}, k={:.3f})",
+                    station,
+                    target,
+                    valid_date,
+                    old_sigma,
+                    floored_sigma,
+                    inter_model_std,
+                    sigma_floor_k,
+                )
 
     # Settlement probability is our EMOS-calibrated P(YES) — compute FIRST so
     # the `emos_edge` alpha signal can read it from signal_context. This is
@@ -702,6 +732,61 @@ def _asymmetric_cap_params() -> tuple[int, int]:
     if cap < 0:
         cap = 0
     return threshold, cap
+
+
+def _sigma_floor_params() -> tuple[bool, float]:
+    """Return (enabled, k) for the inter-model-spread sigma floor.
+
+    Defensive: on any settings-read failure, disable the floor (return
+    ``(False, 1.0)``) so a misconfigured ``Settings`` can never crash the
+    pipeline. The floor is a safety widening, so failing open to "no floor"
+    simply preserves today's behaviour rather than applying a bad multiplier.
+    """
+    try:
+        from kalshibot4.shared.config.settings import settings as _s
+
+        enabled = bool(_s.SIGMA_FLOOR_ENABLED)
+        k = float(_s.SIGMA_FLOOR_K)
+    except Exception:
+        return False, 1.0
+    if k < 0:
+        k = 0.0
+    return enabled, k
+
+
+def _inter_model_std(
+    redis: RedisClient,
+    station: str,
+    target: str,
+    valid_date: str,
+) -> float | None:
+    """Sample std (n-1) of the available NWP model daily-extreme means.
+
+    Pulls the NBM, GFS and ECMWF forecast means for ``(station, target,
+    valid_date)`` from Redis, skips any that are missing or non-finite, and
+    returns their sample standard deviation — or ``None`` if fewer than two
+    models report a finite mean. This is the genuine inter-model disagreement
+    used to floor the EMOS sigma so a tight calibrated sigma can't imply a
+    confidence the models themselves don't support. Each read is guarded so a
+    Redis failure degrades to "no floor" rather than raising.
+    """
+    means: list[float] = []
+    # NOTE: the getters take (station, valid_date, target) in that order.
+    for getter in (
+        redis.get_nbm_forecast_mean,
+        redis.get_gfs_forecast_mean,
+        redis.get_ecmwf_forecast_mean,
+    ):
+        try:
+            value = getter(station, valid_date, target)
+        except Exception:
+            value = None
+        if value is None or math.isnan(value) or math.isinf(value):
+            continue
+        means.append(float(value))
+    if len(means) < 2:
+        return None
+    return statistics.stdev(means)
 
 
 def _apply_asymmetric_payoff_cap(
