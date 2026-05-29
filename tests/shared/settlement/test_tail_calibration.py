@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import date
 from pathlib import Path
 
@@ -12,7 +13,10 @@ from scipy.stats import norm
 from scipy.stats import t as student_t
 
 from kalshibot4.shared.models import CalibratedForecast, EMOSParams
-from kalshibot4.shared.settlement.intelligence import compute_settlement_probability
+from kalshibot4.shared.settlement.intelligence import (
+    _t_scale,
+    compute_settlement_probability,
+)
 from kalshibot4.shared.settlement.tail_calibration import (
     TailCalConfig,
     get_inflation_factor,
@@ -38,8 +42,11 @@ def _write_cache(tmp_path: Path, entries: dict[str, dict]) -> Path:
 
 def _cfg(path: Path, *, cap: float = 2.0, df: int = 5) -> TailCalConfig:
     return TailCalConfig(
-        enabled=True, shadow=False, df=df,
-        inflation_cap=cap, residual_stats_path=str(path),
+        enabled=True,
+        shadow=False,
+        df=df,
+        inflation_cap=cap,
+        residual_stats_path=str(path),
     )
 
 
@@ -51,6 +58,7 @@ def _reset_tail_cal_cache() -> None:
 
 
 # ---------- get_inflation_factor ----------------------------------------
+
 
 def test_inflation_factor_no_op_when_cache_missing(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path / "does_not_exist.json")
@@ -102,6 +110,7 @@ def test_inflation_factor_corrupt_cache_falls_back(tmp_path: Path) -> None:
 
 # ---------- inflate_sigma ----------------------------------------------
 
+
 def test_inflate_sigma_no_op_when_k_is_one(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path / "missing.json")  # → k=1.0
     f = _forecast(mu=70.0, sigma=2.5)
@@ -132,6 +141,7 @@ def test_inflate_sigma_zero_sigma_no_op(tmp_path: Path) -> None:
 
 
 # ---------- Student-t helpers ------------------------------------------
+
 
 def test_t_prob_above_plus_t_prob_below_sum_to_one() -> None:
     p_above = t_prob_above(72.0, 70.0, 3.0, df=5)
@@ -186,6 +196,7 @@ def test_t_prob_above_degenerate_sigma() -> None:
 
 # ---------- resolve_config env / settings round-trip -------------------
 
+
 def test_resolve_config_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAIL_CAL_ENABLED", "false")
     monkeypatch.setenv("TAIL_CAL_DF", "7")
@@ -199,6 +210,7 @@ def test_resolve_config_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # ---------- Integration: compute_settlement_probability ----------------
+
 
 def test_wrapper_disabled_matches_pure_gaussian(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAIL_CAL_ENABLED", "false")
@@ -214,7 +226,8 @@ def test_wrapper_disabled_matches_pure_gaussian(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_wrapper_widens_extreme_t_strike_toward_half(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """Confirm the canonical KMSP/max diagnostic effect: σ-inflation +
     Student-t both pull a confident T-strike probability toward the centre.
@@ -248,7 +261,8 @@ def test_wrapper_widens_extreme_t_strike_toward_half(
 
 
 def test_wrapper_pulls_far_tail_t_strike_up(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """Beyond +2σ Student-t fattens the tail relative to Gaussian, so the
     raw YES probability rises even with σ untouched.
@@ -272,6 +286,7 @@ def test_wrapper_pulls_far_tail_t_strike_up(
     )
 
     monkeypatch.setenv("TAIL_CAL_ENABLED", "true")
+    monkeypatch.setenv("TAIL_CAL_SHADOW", "false")  # observe the APPLIED effect
     treated = compute_settlement_probability(
         f,
         ticker="KXHIGHMSP-26MAY04-T78",
@@ -284,7 +299,8 @@ def test_wrapper_pulls_far_tail_t_strike_up(
 
 
 def test_shadow_mode_returns_unwrapped_p_yes(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     cache = _write_cache(tmp_path, {"KMSP/max": {"k_st": 1.5}})
     monkeypatch.setenv("TAIL_CAL_RESIDUAL_STATS_PATH", str(cache))
@@ -313,7 +329,8 @@ def test_shadow_mode_returns_unwrapped_p_yes(
 
 
 def test_wrapper_no_op_when_cache_empty(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """Fail-safe: no residual stats file → wrapper still runs (Student-t
     enabled) but k_st collapses to 1.0. Trading must NEVER raise."""
@@ -328,3 +345,201 @@ def test_wrapper_no_op_when_cache_empty(
         target_date=date(2026, 5, 4),
     )
     assert 0.001 <= result.p_yes <= 0.999
+
+
+def test_tail_cal_tight_sigma_changes_p_yes_and_shadow_preserves(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Acceptance: a tight (over-confident) σ + a live inflation factor make the
+    tail-calibrated RETURNED p_yes differ from the Gaussian one, while the
+    default SHADOW sub-mode logs both but returns the unchanged Gaussian value.
+    """
+    cache = _write_cache(tmp_path, {"KMSP/max": {"k_st": 1.5}})
+    monkeypatch.setenv("TAIL_CAL_RESIDUAL_STATS_PATH", str(cache))
+    f = _forecast(mu=74.4, sigma=1.5)  # ~0.27σ strike (raw P≈0.605); k=1.5 moves p_yes via ASOS
+
+    monkeypatch.setenv("TAIL_CAL_ENABLED", "false")
+    base = compute_settlement_probability(
+        f,
+        ticker="KXHIGHMSP-26MAY04-T74",
+        title="Will the high temp in MSP be above 74?",
+        station="KMSP",
+        target_date=date(2026, 5, 4),
+    )
+
+    monkeypatch.setenv("TAIL_CAL_ENABLED", "true")
+    monkeypatch.setenv("TAIL_CAL_SHADOW", "false")
+    treated = compute_settlement_probability(
+        f,
+        ticker="KXHIGHMSP-26MAY04-T74",
+        title="Will the high temp in MSP be above 74?",
+        station="KMSP",
+        target_date=date(2026, 5, 4),
+    )
+
+    monkeypatch.setenv("TAIL_CAL_SHADOW", "true")
+    shadow = compute_settlement_probability(
+        f,
+        ticker="KXHIGHMSP-26MAY04-T74",
+        title="Will the high temp in MSP be above 74?",
+        station="KMSP",
+        target_date=date(2026, 5, 4),
+    )
+
+    assert abs(treated.p_yes - base.p_yes) > 1e-3  # tail-cal moved the bet
+    assert shadow.p_yes == pytest.approx(base.p_yes, abs=1e-9)  # shadow unchanged
+
+
+def test_tail_cal_bias_channel_moves_p_yes_at_unit_k(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Isolates the SECOND tail-cal channel. With k_st=1.0 (sigma untouched) the
+    ASOS Monte-Carlo p_rounded is identical to the Gaussian path, so the only way
+    the RETURNED p_yes can move is the Student-t bias-pdf term (t_pdf replacing
+    norm.pdf). Uses Jan/KMSP/max (NWS bias = +1.0) with the strike AT mu so the
+    pdf term is largest. Proves p_yes moves AND that the move equals the bias_adj
+    move exactly -- if the bias term ever silently reverted to norm.pdf, both
+    asserts would fail (the prior test suite did not catch that regression).
+    """
+    cache = _write_cache(tmp_path, {"KMSP/max": {"k_st": 1.0}})  # sigma untouched
+    monkeypatch.setenv("TAIL_CAL_RESIDUAL_STATS_PATH", str(cache))
+    f = _forecast(mu=70.0, sigma=3.0)
+
+    monkeypatch.setenv("TAIL_CAL_ENABLED", "false")
+    base = compute_settlement_probability(
+        f,
+        ticker="KXHIGHMSP-26JAN15-T70",
+        title="Will the high temp in MSP be above 70?",
+        station="KMSP",
+        target_date=date(2026, 1, 15),
+    )
+
+    monkeypatch.setenv("TAIL_CAL_ENABLED", "true")
+    monkeypatch.setenv("TAIL_CAL_SHADOW", "false")
+    treated = compute_settlement_probability(
+        f,
+        ticker="KXHIGHMSP-26JAN15-T70",
+        title="Will the high temp in MSP be above 70?",
+        station="KMSP",
+        target_date=date(2026, 1, 15),
+    )
+
+    assert base.bias_adj != 0.0  # Jan/max has a real NWS bias to scale the pdf
+    assert abs(treated.bias_adj - base.bias_adj) > 1e-3  # t_pdf != norm.pdf
+    # At k=1.0 the bias term is the ONLY channel touching p_yes, so the p_yes
+    # move equals the bias_adj move exactly (p_rounded + dst_adj are identical).
+    assert treated.p_yes - base.p_yes == pytest.approx(
+        treated.bias_adj - base.bias_adj,
+        abs=1e-9,
+    )
+
+
+def test_tail_cal_below_market_moves_p_yes_and_shadow_preserves(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Exercise the BELOW tail_df branch (t_prob_below + the 1 - ASOS path)
+    end-to-end. A literal '<' in the title is required for the T-type parser to
+    pick BELOW."""
+    cache = _write_cache(tmp_path, {"KMSP/max": {"k_st": 1.5}})
+    monkeypatch.setenv("TAIL_CAL_RESIDUAL_STATS_PATH", str(cache))
+    f = _forecast(mu=74.4, sigma=1.5)
+    ticker, title = "KXHIGHMSP-26MAY04-T74", "Will the high temp in MSP be <74?"
+
+    monkeypatch.setenv("TAIL_CAL_ENABLED", "false")
+    base = compute_settlement_probability(
+        f,
+        ticker=ticker,
+        title=title,
+        station="KMSP",
+        target_date=date(2026, 5, 4),
+    )
+    monkeypatch.setenv("TAIL_CAL_ENABLED", "true")
+    monkeypatch.setenv("TAIL_CAL_SHADOW", "false")
+    treated = compute_settlement_probability(
+        f,
+        ticker=ticker,
+        title=title,
+        station="KMSP",
+        target_date=date(2026, 5, 4),
+    )
+    monkeypatch.setenv("TAIL_CAL_SHADOW", "true")
+    shadow = compute_settlement_probability(
+        f,
+        ticker=ticker,
+        title=title,
+        station="KMSP",
+        target_date=date(2026, 5, 4),
+    )
+
+    assert abs(treated.p_yes - base.p_yes) > 1e-3
+    assert shadow.p_yes == pytest.approx(base.p_yes, abs=1e-9)
+
+
+def test_tail_cal_range_market_moves_p_yes_and_shadow_preserves(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Exercise the RANGE tail_df branch (t_prob_in_range + ASOS range) end-to-end.
+    A 'B'-prefix strike ticker parses to a RANGE market (here [73.5, 74.5])."""
+    cache = _write_cache(tmp_path, {"KMSP/max": {"k_st": 1.5}})
+    monkeypatch.setenv("TAIL_CAL_RESIDUAL_STATS_PATH", str(cache))
+    f = _forecast(mu=74.4, sigma=1.5)
+    ticker, title = "KXHIGHMSP-26MAY04-B74", "Will the high temp in MSP be 73-75?"
+
+    monkeypatch.setenv("TAIL_CAL_ENABLED", "false")
+    base = compute_settlement_probability(
+        f,
+        ticker=ticker,
+        title=title,
+        station="KMSP",
+        target_date=date(2026, 5, 4),
+    )
+    monkeypatch.setenv("TAIL_CAL_ENABLED", "true")
+    monkeypatch.setenv("TAIL_CAL_SHADOW", "false")
+    treated = compute_settlement_probability(
+        f,
+        ticker=ticker,
+        title=title,
+        station="KMSP",
+        target_date=date(2026, 5, 4),
+    )
+    monkeypatch.setenv("TAIL_CAL_SHADOW", "true")
+    shadow = compute_settlement_probability(
+        f,
+        ticker=ticker,
+        title=title,
+        station="KMSP",
+        target_date=date(2026, 5, 4),
+    )
+
+    assert abs(treated.p_yes - base.p_yes) > 1e-3
+    assert shadow.p_yes == pytest.approx(base.p_yes, abs=1e-9)
+
+
+def test_t_scale_variance_matches_for_valid_df() -> None:
+    """For df>=3 the rescaled Student-t has std EXACTLY equal to sigma."""
+    assert _t_scale(3.0, 5) == pytest.approx(3.0 * math.sqrt(3 / 5))
+    for df in (3, 5, 7, 30):
+        scale = _t_scale(3.0, df)
+        t_std = scale * math.sqrt(df / (df - 2))  # actual std of t(df, scale)
+        assert t_std == pytest.approx(3.0)
+
+
+def test_t_scale_no_rescale_for_degenerate_df() -> None:
+    """Defensive guard: df<=2 (undefined/infinite t variance) returns sigma
+    unchanged rather than computing sqrt of a non-positive number. Locks the
+    branch so a regression applying sqrt((df-2)/df) for df<=2 is caught."""
+    assert _t_scale(3.0, 2) == 3.0
+    assert _t_scale(3.0, 1) == 3.0
+
+
+def test_resolve_config_clamps_invalid_df(monkeypatch: pytest.MonkeyPatch) -> None:
+    """df<=2 is clamped to 3 at config resolution (df<=0 would otherwise make
+    scipy return NaN probabilities that the downstream clamp pins to 0.999)."""
+    monkeypatch.setenv("TAIL_CAL_DF", "1")
+    assert resolve_config().df == 3
+    monkeypatch.setenv("TAIL_CAL_DF", "0")
+    assert resolve_config().df == 3
