@@ -11,12 +11,15 @@ from __future__ import annotations
 import fakeredis
 import pytest
 
+from kalshibot4.agents.trading import decision_pipeline
 from kalshibot4.agents.trading import risk_state_redis as rsr
 from kalshibot4.agents.trading.decision_pipeline import (
     DecisionContext,
+    _inter_model_std,
     build_default_context,
     decide_and_execute,
 )
+from kalshibot4.shared.config.settings import settings as kb4_settings
 from kalshibot4.shared.kalshi.client import Orderbook, OrderResponse
 from kalshibot4.shared.models import AlphaWeightRecord, CalibratedForecast, EMOSParams
 from kalshibot4.shared.redis.client import RedisClient
@@ -287,3 +290,125 @@ async def test_decision_uses_target_date_not_today(
     assert not any(o["side"] == "yes" and o["action"] == "buy" for o in placed_orders), (
         f"Wrong-day forecast caused a buy_yes order: {placed_orders}"
     )
+
+
+# ---- Inter-model-spread sigma floor ----
+
+
+class _FakeMeans:
+    """Minimal stand-in exposing the three model-mean getters `_inter_model_std`
+    reads, so we can unit-test the std math without a real Redis."""
+
+    def __init__(self, *, nbm=None, gfs=None, ecmwf=None) -> None:
+        self._vals = {"nbm": nbm, "gfs": gfs, "ecmwf": ecmwf}
+
+    def get_nbm_forecast_mean(self, station, valid_date, target):
+        return self._vals["nbm"]
+
+    def get_gfs_forecast_mean(self, station, valid_date, target):
+        return self._vals["gfs"]
+
+    def get_ecmwf_forecast_mean(self, station, valid_date, target):
+        return self._vals["ecmwf"]
+
+
+def test_inter_model_std_sample_std_of_available_means():
+    # mean 85, deviations -3/0/+3 → sample std (n-1) = 3.0
+    fake = _FakeMeans(nbm=82.0, gfs=85.0, ecmwf=88.0)
+    assert _inter_model_std(fake, "KNYC", "max", "2026-04-18") == pytest.approx(3.0)
+
+
+def test_inter_model_std_requires_at_least_two_models():
+    assert _inter_model_std(_FakeMeans(nbm=85.0), "KNYC", "max", "2026-04-18") is None
+    assert _inter_model_std(_FakeMeans(), "KNYC", "max", "2026-04-18") is None
+
+
+def test_inter_model_std_skips_non_finite_means():
+    # NaN GFS is dropped → sample std of just [82, 88] = 6 / sqrt(2).
+    fake = _FakeMeans(nbm=82.0, gfs=float("nan"), ecmwf=88.0)
+    assert _inter_model_std(fake, "KNYC", "max", "2026-04-18") == pytest.approx(
+        6.0 / (2**0.5)
+    )
+
+
+def _seed_model_means(rc, monkeypatch, *, values: dict, recorder: list | None = None):
+    """Monkeypatch the three model-mean getters on the live RedisClient so the
+    decision pipeline sees a given inter-model spread. Records call args (in the
+    real `(station, valid_date, target)` order) when `recorder` is provided."""
+
+    def _mk(name: str):
+        def _getter(station, valid_date, target):
+            if recorder is not None:
+                recorder.append((name, station, valid_date, target))
+            return values[name]
+
+        return _getter
+
+    monkeypatch.setattr(rc, "get_nbm_forecast_mean", _mk("nbm"))
+    monkeypatch.setattr(rc, "get_gfs_forecast_mean", _mk("gfs"))
+    monkeypatch.setattr(rc, "get_ecmwf_forecast_mean", _mk("ecmwf"))
+
+
+def _spy_settlement_sigma(monkeypatch) -> dict:
+    """Capture `forecast.sigma_cal` as seen by `compute_settlement_probability`
+    (i.e. after any sigma floor has been applied), then delegate to the real one."""
+    captured: dict = {}
+    real = decision_pipeline.compute_settlement_probability
+
+    def _spy(forecast, *args, **kwargs):
+        captured["sigma_cal"] = forecast.sigma_cal
+        return real(forecast, *args, **kwargs)
+
+    monkeypatch.setattr(decision_pipeline, "compute_settlement_probability", _spy)
+    return captured
+
+
+async def test_sigma_floor_widens_effective_sigma_to_inter_model_spread(
+    rc: RedisClient,
+    context: DecisionContext,
+    placed_orders: list[dict],
+    monkeypatch,
+) -> None:
+    """Before/after: a tight calibrated sigma (1.0°F) against ~3°F of NWP
+    disagreement is floored up to the spread, so the bot stops betting
+    near-certainty the models don't support."""
+    _seed_forecast(rc, mu=85.0, sigma=1.0, valid_date="2026-04-18")
+    calls: list = []
+    _seed_model_means(
+        rc,
+        monkeypatch,
+        values={"nbm": 82.0, "gfs": 85.0, "ecmwf": 88.0},  # sample std = 3.0°F
+        recorder=calls,
+    )
+    rsr.set_bankroll(rc, 100_000)
+    captured = _spy_settlement_sigma(monkeypatch)
+
+    await decide_and_execute("KXHIGHNY-26APR18-T85", _book(), context)
+
+    # sigma_cal floored from 1.0°F up to the 3.0°F inter-model spread.
+    assert captured["sigma_cal"] == pytest.approx(3.0)
+    # Getters were called in the real (station, valid_date, target) order.
+    assert ("nbm", "KNYC", "2026-04-18", "max") in calls
+
+
+async def test_sigma_floor_disabled_leaves_sigma_unchanged(
+    rc: RedisClient,
+    context: DecisionContext,
+    placed_orders: list[dict],
+    monkeypatch,
+) -> None:
+    """Flag-off path: identical ~3°F spread, but SIGMA_FLOOR_ENABLED=false → the
+    seeded 1.0°F sigma_cal reaches the probability computation untouched."""
+    monkeypatch.setattr(kb4_settings, "SIGMA_FLOOR_ENABLED", False)
+    _seed_forecast(rc, mu=85.0, sigma=1.0, valid_date="2026-04-18")
+    _seed_model_means(
+        rc,
+        monkeypatch,
+        values={"nbm": 82.0, "gfs": 85.0, "ecmwf": 88.0},
+    )
+    rsr.set_bankroll(rc, 100_000)
+    captured = _spy_settlement_sigma(monkeypatch)
+
+    await decide_and_execute("KXHIGHNY-26APR18-T85", _book(), context)
+
+    assert captured["sigma_cal"] == pytest.approx(1.0)

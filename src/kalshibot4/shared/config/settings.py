@@ -153,5 +153,17 @@ class Settings(BaseSettings):
     # Purely observational — no-op when DRY_RUN=False.
     SHADOW_MODE: bool = False
 
+    # --- Forecast confidence floor ---
+    # A tightly-calibrated EMOS sigma_cal can imply near-certainty even when the
+    # underlying NWP models (NBM/GFS/ECMWF) disagree, so a forecast miss becomes
+    # a large bet in the wrong direction. When enabled, the decision pipeline
+    # floors sigma_cal at SIGMA_FLOOR_K * (inter-model std of the available model
+    # means), requiring >=2 models. This only ever WIDENS sigma (lowers
+    # confidence/edge), never narrows it, so it is risk-reducing and defaults ON.
+    # K=1.0 means "never more confident than the models disagree." Set
+    # SIGMA_FLOOR_ENABLED=false to restore the prior behaviour exactly.
+    SIGMA_FLOOR_ENABLED: bool = True
+    SIGMA_FLOOR_K: float = 1.0
+
 
 settings = Settings()
