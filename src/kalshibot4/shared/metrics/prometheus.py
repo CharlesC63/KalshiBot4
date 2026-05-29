@@ -69,6 +69,13 @@ TRADING_ORDERS_TOTAL = Counter(
     "Order attempts by side and outcome.",
     ["side", "outcome"],  # side=buy_yes|buy_no|sell_yes|sell_no; outcome=filled|rejected|canceled
 )
+UNCALIBRATED_MARKET_REJECT_TOTAL = Counter(
+    "kb4_uncalibrated_market_reject_total",
+    "Decision-pipeline rejections of a (station, target) whose EMOS calibration "
+    "is still identity passthrough (a=0, b=1, c=1, d=1) or whose training_n is "
+    "below the readiness floor (Settings.READINESS_MIN_TRAINING_N).",
+    ["station", "target"],
+)
 TRADING_BANKROLL_CENTS = Gauge(
     "kb4_trading_bankroll_cents",
     "Current bankroll in cents.",

@@ -49,7 +49,7 @@ from kalshibot4.shared.alpha.registry import (
 from kalshibot4.shared.kalshi import client as kalshi_client
 from kalshibot4.shared.kalshi.client import Orderbook, OrderResponse
 from kalshibot4.shared.metrics import prometheus as metrics
-from kalshibot4.shared.models import CalibratedForecast, TradeRecord
+from kalshibot4.shared.models import CalibratedForecast, EMOSParams, TradeRecord
 from kalshibot4.shared.redis.client import RedisClient
 from kalshibot4.shared.risk import controls as controls_mod
 from kalshibot4.shared.risk import conviction as conviction_mod
@@ -195,6 +195,37 @@ async def _decide_and_execute_inner(
             ticker,
             "no_forecast",
             f"no CalibratedForecast in Redis for {station}/{target}@{valid_date}",
+        )
+
+    # READINESS GATE: refuse to open positions on a (station, target) whose EMOS
+    # calibration has effectively NOT been fit. Two failure modes count as
+    # "uncalibrated": (1) identity passthrough params (a==0, b==1, c==1, d==1) —
+    # the refit fell back to the raw ensemble Gaussian for lack of data — and
+    # (2) training_n below the readiness floor — too few samples to trust the fit.
+    # Either way the CalibratedForecast is just the uncorrected NWP mean/spread
+    # wearing a "calibrated" label, and the 60-day OOS review showed trading those
+    # markets (e.g. Denver-max, Philadelphia) loses money. We gate here — after
+    # the forecast is in hand but BEFORE settlement/edge — so the reject takes the
+    # same path as no_forecast/zero_edge.
+    #
+    # We judge ``forecast.params_used``: these are exactly the params that produced
+    # THIS forecast's mu_cal/sigma_cal (for v2 stations, EMOSParamsV2.to_v1(),
+    # carrying the real coefficients + training_n). A forecast persisted without
+    # params deserialises to identity defaults (client.get_calibrated_forecast),
+    # which this gate then correctly rejects. We deliberately do NOT fall back to
+    # RedisClient.get_emos_params: it reads the v1 ``emos_params:`` key (v2 fits live
+    # under ``emos_params_v2:``), and "rescuing" a forecast whose own params are
+    # identity would re-admit a distribution that was computed WITHOUT a real fit.
+    # Flag-gated (READINESS_GATE_ENABLED, default True) and backward-compatible:
+    # disable to restore prior behaviour exactly.
+    gate_enabled, min_training_n = _readiness_gate_params()
+    if gate_enabled and _is_uncalibrated_market(forecast.params_used, min_training_n):
+        metrics.UNCALIBRATED_MARKET_REJECT_TOTAL.labels(station=station, target=target).inc()
+        return _reject(
+            ticker,
+            "uncalibrated_market",
+            f"{station}/{target} EMOS uncalibrated (identity-passthrough or "
+            f"training_n={forecast.params_used.training_n} < {min_training_n})",
         )
 
     # Apply live alpha weights to the registry before computing.
@@ -732,6 +763,47 @@ def _asymmetric_cap_params() -> tuple[int, int]:
     if cap < 0:
         cap = 0
     return threshold, cap
+
+
+def _readiness_gate_params() -> tuple[bool, int]:
+    """Return (enabled, min_training_n) for the uncalibrated-market readiness gate.
+
+    Defensive: on any settings-read failure, fail SAFE — keep the gate enabled
+    with the documented default floor (120). A misconfigured ``Settings`` should
+    refuse to trade markets it cannot prove are calibrated, never wave them
+    through. A negative floor is clamped to 0.
+    """
+    try:
+        from kalshibot4.shared.config.settings import settings as _s
+
+        enabled = bool(_s.READINESS_GATE_ENABLED)
+        min_n = int(_s.READINESS_MIN_TRAINING_N)
+    except Exception:
+        return True, 120
+    if min_n < 0:
+        min_n = 0
+    return enabled, min_n
+
+
+def _is_uncalibrated_market(params: EMOSParams | None, min_training_n: int) -> bool:
+    """True iff a (station, target)'s EMOS calibration is not trustworthy.
+
+    Three cases count as uncalibrated, matching the readiness brief:
+      * No params at all (``None``) — nothing was ever fit.
+      * Identity passthrough (``a==0 and b==1 and c==1 and d==1``) — the refit
+        fell back to the raw ensemble Gaussian for lack of data.
+      * ``training_n`` below ``min_training_n`` — too few samples to trust the fit.
+
+    A market is calibrated only when it has real (non-identity) params AND
+    ``training_n >= min_training_n`` (the floor itself passes).
+    """
+    if params is None:
+        return True
+    if params.a == 0.0 and params.b == 1.0 and params.c == 1.0 and params.d == 1.0:
+        return True
+    if params.training_n < min_training_n:
+        return True
+    return False
 
 
 def _sigma_floor_params() -> tuple[bool, float]:
