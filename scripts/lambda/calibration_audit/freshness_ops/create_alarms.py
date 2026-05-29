@@ -14,14 +14,18 @@ simple_n_names = []
 
 # Lambda runs nightly at cron(30 6 * * ? *) — one data point per day per
 # (Station,Target). Both alarms therefore use Period=86400 (one CW datapoint
-# per day) and treat-missing-data=missing (a single missed Lambda run does
-# NOT flip the alarm — only sustained absence eventually does, after the
-# evaluation window).
+# per day).
+#
+# P0.7: TreatMissingData is now "breaching" (was "missing"). A missing
+# datapoint means the nightly calibration-audit Lambda did not emit for that
+# (Station,Target) — i.e. the Lambda failed or the corpus vanished — which is
+# exactly the "stranded calibration that paged nobody" failure mode. Missing
+# data must therefore page, not be silently ignored. The EvaluationPeriods/
+# DatapointsToAlarm windows below still require a SUSTAINED breach (so a single
+# transient miss does not flap), but absence now counts toward that breach.
 #
 #   * TrainingSampleAge ("> 2 days for >24h")  -> 2 daily datapoints > 2.0
-#     Sustained breach for ~48h (one full nightly cycle of confirmation).
-#     This errs on the side of catching real staleness without flapping on
-#     a single transient anomaly.
+#     (a missing daily datapoint counts as breaching toward the 2-of-2 window).
 #
 #   * StationTrainingN  ("< 30 for >7 days")    -> 7 daily datapoints < 30.
 #
@@ -41,7 +45,7 @@ for st in STATIONS:
             EvaluationPeriods=2,
             DatapointsToAlarm=2,
             Threshold=2.0,
-            TreatMissingData="missing",
+            TreatMissingData="breaching",  # P0.7: missing nightly emit must page
             Namespace=NS,
             MetricName="TrainingSampleAge",
             Statistic="Maximum",
@@ -66,7 +70,7 @@ for st in STATIONS:
             EvaluationPeriods=7,
             DatapointsToAlarm=7,
             Threshold=30.0,
-            TreatMissingData="missing",
+            TreatMissingData="breaching",  # P0.7: missing nightly emit must page
             Namespace=NS,
             MetricName="StationTrainingN",
             Statistic="Maximum",

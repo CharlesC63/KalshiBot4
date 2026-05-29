@@ -223,6 +223,35 @@ resource "aws_iam_role_policy_attachment" "secrets_read" {
   policy_arn = aws_iam_policy.secrets_read.arn
 }
 
+# P0.7: EC2 agents (ingestion, trading) mirror operational liveness/risk
+# signals into CloudWatch (the ops-metrics flush in ops_cloudwatch.py) so the
+# kb4-alerts alarms can page. cloudwatch:PutMetricData has no resource-level
+# scoping, so we constrain it to the KB4 ops namespaces via a condition.
+data "aws_iam_policy_document" "cloudwatch_put" {
+  statement {
+    actions   = ["cloudwatch:PutMetricData"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "cloudwatch:namespace"
+      values   = ["KB4/Trading", "KB4/Ingestion"]
+    }
+  }
+}
+
+resource "aws_iam_policy" "cloudwatch_put" {
+  name   = "${var.name_prefix}-cloudwatch-put"
+  policy = data.aws_iam_policy_document.cloudwatch_put.json
+}
+
+resource "aws_iam_role_policy_attachment" "cloudwatch_put" {
+  for_each = { for k, v in local.agents : k => v if v.trust == "ec2" }
+
+  role       = aws_iam_role.agent[each.key].name
+  policy_arn = aws_iam_policy.cloudwatch_put.arn
+}
+
 # EC2 agents need an instance profile wrapper.
 resource "aws_iam_instance_profile" "ec2" {
   for_each = { for k, v in local.agents : k => v if v.trust == "ec2" }

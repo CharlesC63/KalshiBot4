@@ -74,6 +74,10 @@ module "observability" {
 
   name_prefix        = local.name_prefix
   log_retention_days = var.log_retention_days
+
+  # P0.7 observability alarms publish to kb4-alerts. Thresholds use the module
+  # defaults; override per-workspace in *.tfvars if needed.
+  alerts_sns_topic_arn = var.alerts_sns_topic_arn
 }
 
 # Grafana admin password — generated once per workspace, persisted in

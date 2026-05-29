@@ -30,6 +30,7 @@ def test_metric_names_are_prefixed() -> None:
         "kb4_emos_fit_crps",
         "kb4_emos_fit_last_success_timestamp_seconds",
         "kb4_emos_stage_fallback_total",
+        "kb4_emos_v1_fallback_total",
         "kb4_alpha_miner_last_run_timestamp_seconds",
         "kb4_alpha_signal_ic",
         "kb4_alpha_live_ic",
@@ -77,6 +78,20 @@ def test_trading_orders_labels() -> None:
         {"side": "buy_yes", "outcome": "filled"},
     )
     assert val is not None and val >= 3.0
+
+
+def test_emos_v1_fallback_counter_increments() -> None:
+    before = (
+        REGISTRY.get_sample_value(
+            "kb4_emos_v1_fallback_total", {"station": "KDEN", "target": "max"}
+        )
+        or 0.0
+    )
+    M.EMOS_V1_FALLBACK_TOTAL.labels(station="KDEN", target="max").inc()
+    after = REGISTRY.get_sample_value(
+        "kb4_emos_v1_fallback_total", {"station": "KDEN", "target": "max"}
+    )
+    assert after == before + 1.0
 
 
 def test_alpha_signal_ic_gauge() -> None:

@@ -254,3 +254,35 @@ async def test_v2_present_uses_predict_v2(rc: RedisClient, s3: S3Client) -> None
     assert out[key].mu_cal == pytest.approx(76.6, abs=1e-6)
     assert out[key].valid_date == "2026-04-18"
     assert out[key].station == "KNYC"
+
+
+@pytest.mark.asyncio
+async def test_v1_fallback_emits_counter_and_freshness(rc: RedisClient) -> None:
+    """P0.7: when no v2 params exist, predict falls back to the v1 path, which
+    bumps both the Prometheus counter (Grafana) and the in-process counter the
+    ingestion ops flush drains into KB4/Ingestion:EmosV1FallbackCount. The cycle
+    also stamps the forecast-freshness clock."""
+    from prometheus_client import REGISTRY
+
+    emos_predict.drain_v1_fallback_count()  # reset in-process accumulator
+    before = (
+        REGISTRY.get_sample_value(
+            "kb4_emos_v1_fallback_total", {"station": "KNYC", "target": "max"}
+        )
+        or 0.0
+    )
+    # v1 params present, no v2 -> _predict_one takes the v1 branch.
+    rc.set_emos_params(EMOSParams(a=1.0, b=1.05, c=0.5, d=1.1, station="KNYC", target="max"))
+
+    key = EnsembleKey("KNYC", "max", "2026-04-18")
+    out = await emos_predict.predict_and_publish(rc, {key: _percentile()})
+
+    assert key in out
+    after = REGISTRY.get_sample_value(
+        "kb4_emos_v1_fallback_total", {"station": "KNYC", "target": "max"}
+    )
+    assert after == before + 1.0
+    # In-process accumulator saw exactly this cycle's one fallback.
+    assert emos_predict.drain_v1_fallback_count() == 1
+    # Writing >=1 forecast stamped the freshness clock -> age is ~now.
+    assert emos_predict.forecast_freshness_age_seconds() < 60.0

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from datetime import date as _date
 
@@ -33,6 +34,7 @@ from loguru import logger
 from kalshibot4.shared.calibration.emos import predict
 from kalshibot4.shared.calibration.v2.predict import predict_v2
 from kalshibot4.shared.metrics.prometheus import (
+    EMOS_V1_FALLBACK_TOTAL,
     INGESTION_STALE_SECONDS,
     record_error,
 )
@@ -46,6 +48,60 @@ from kalshibot4.shared.redis.client import RedisClient
 from kalshibot4.shared.s3.client import S3Client
 
 from .ensemble_fetcher import EnsembleKey
+
+# --- Observability-alarms (P0.7) in-process accumulators --------------------
+#
+# The ingestion ops-metrics flush loop (agents/ingestion/main.py) reads these
+# every CLOUDWATCH_OPS_FLUSH_SEC and mirrors them into CloudWatch so the
+# ``kb4-v1-fallback-rate`` and ``kb4-forecast-freshness`` alarms have real
+# metrics to watch. The hot path only does a guarded integer bump / timestamp
+# write — no boto3, no per-predict CloudWatch call.
+#
+# ``_predict_one`` runs in worker threads (``asyncio.to_thread``) concurrently
+# across keys, so the v1-fallback counter is guarded by a lock. The freshness
+# timestamp is written once per cycle from the event-loop thread.
+_v1_fallback_lock = threading.Lock()
+_v1_fallback_count = 0
+# Seconds-since-epoch of the most recent successful forecast write. Seeded to
+# import time so a cold start reports a small, growing age (rather than "never")
+# and a true blackout still trips the freshness alarm.
+_last_forecast_write_ts: float = time.time()
+
+
+def _bump_v1_fallback() -> None:
+    """Thread-safe increment of the in-process v1-fallback counter."""
+    global _v1_fallback_count
+    with _v1_fallback_lock:
+        _v1_fallback_count += 1
+
+
+def drain_v1_fallback_count() -> int:
+    """Return the v1-fallback count accumulated since the last call, then reset.
+
+    Called by the ingestion ops-metrics flush loop. Returning a per-interval
+    delta lets the CloudWatch alarm sum it over its evaluation window.
+    """
+    global _v1_fallback_count
+    with _v1_fallback_lock:
+        n = _v1_fallback_count
+        _v1_fallback_count = 0
+    return n
+
+
+def mark_forecast_write(ts: float | None = None) -> None:
+    """Stamp the time of the most recent successful forecast write."""
+    global _last_forecast_write_ts
+    _last_forecast_write_ts = ts if ts is not None else time.time()
+
+
+def forecast_freshness_age_seconds(now: float | None = None) -> float:
+    """Seconds since the freshest forecast was written to Redis.
+
+    The ingestion ops-metrics flush emits this as
+    ``KB4/Ingestion:ForecastFreshnessAgeSeconds``; the ``kb4-forecast-freshness``
+    alarm fires when it exceeds the configured age (a forecast blackout).
+    """
+    return max(0.0, (now if now is not None else time.time()) - _last_forecast_write_ts)
 
 
 def _build_feature_data(
@@ -325,6 +381,13 @@ def _predict_one(
         )
     else:
         params = _load_params(rc, s3, key.station, key.target)
+        # Observability-alarms (P0.7): no usable v2 params -> v1/passthrough
+        # fallback. Prometheus counter (Grafana) + in-process count (the
+        # ingestion flush mirrors it to KB4/Ingestion:EmosV1FallbackCount, which
+        # the kb4-v1-fallback-rate alarm watches). A rising rate means v2
+        # calibration is missing/unreadable for live stations.
+        EMOS_V1_FALLBACK_TOTAL.labels(station=key.station, target=key.target).inc()
+        _bump_v1_fallback()
         logger.debug(f"EMOS predict {key.station}/{key.target}: using v1 params")
         forecast = predict(
             ensemble_mean=percentiles.mean,
@@ -366,6 +429,12 @@ async def predict_and_publish(
 
     # Run concurrently (Redis + S3 thread-hops).
     await asyncio.gather(*(_work(k, v) for k, v in percentiles_by_key.items()))
+    # Observability-alarms (P0.7): stamp the freshness clock whenever this cycle
+    # wrote at least one forecast. The ingestion flush emits the age; a forecast
+    # blackout (ingestion stalled / upstream NWP down) lets it grow past the
+    # kb4-forecast-freshness threshold.
+    if out:
+        mark_forecast_write()
     logger.info(
         f"EMOS predict cycle complete: {len(out)}/{len(percentiles_by_key)} forecasts written"
     )
@@ -387,4 +456,10 @@ def mark_stale_targets(
         INGESTION_STALE_SECONDS.labels(station=key.station, target=key.target).set(age)
 
 
-__all__ = ["mark_stale_targets", "predict_and_publish"]
+__all__ = [
+    "drain_v1_fallback_count",
+    "forecast_freshness_age_seconds",
+    "mark_forecast_write",
+    "mark_stale_targets",
+    "predict_and_publish",
+]

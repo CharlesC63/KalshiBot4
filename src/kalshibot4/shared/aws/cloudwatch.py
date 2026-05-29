@@ -27,7 +27,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from loguru import logger
 
 from kalshibot4.shared.config import settings
@@ -76,7 +76,12 @@ class CloudWatchClient:
                 ],
             )
             return True
-        except ClientError as exc:
+        except (ClientError, BotoCoreError) as exc:
+            # Swallow the full boto error family (incl. NoCredentialsError /
+            # EndpointConnectionError) — telemetry must never crash the caller,
+            # and these are exactly the dead-CloudWatch / missing-IAM failures
+            # the ops-metrics flush is designed to degrade through (a missing
+            # datapoint then trips the breaching alarm instead).
             logger.warning(
                 "cloudwatch put_metric failed namespace={} name={} err={}",
                 self.namespace,

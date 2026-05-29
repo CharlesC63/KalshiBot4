@@ -58,3 +58,17 @@ def test_put_then_get_metric_average(cw_client: CloudWatchClient) -> None:
     # Each datapoint lands in its own 1h bucket, so average-of-averages == 2.0.
     assert avg is not None
     assert abs(avg - 2.0) < 1e-6
+
+
+def test_put_metric_swallows_botocore_error() -> None:
+    """P0.7: put_metric must swallow the full boto error family (not just
+    ClientError) so a no-credentials / dead-CloudWatch env degrades to a missing
+    datapoint (breaching alarm) instead of crashing the ops-metrics flush."""
+    from unittest.mock import MagicMock
+
+    from botocore.exceptions import NoCredentialsError
+
+    conn = MagicMock()
+    conn.put_metric_data.side_effect = NoCredentialsError()  # a BotoCoreError, not ClientError
+    client = CloudWatchClient(conn=conn, namespace=KB4_METRIC_NAMESPACE)
+    assert client.put_metric("M", 1.0) is False  # swallowed, no raise

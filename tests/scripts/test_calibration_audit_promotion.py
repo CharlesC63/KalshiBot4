@@ -236,3 +236,64 @@ def test_promote_all_candidates_gate_disabled_is_noop() -> None:
     assert summary["promoted"] == 0
     assert summary["gate_enabled"] is False
     assert s3.get_emos_params("KNYC", "max") is None  # nothing promoted
+
+
+# --------------------------------------------------------------------------- #
+# P0.7 — promotion-result metric emit (the #131 / kb4-promotion-stalled detector)
+# --------------------------------------------------------------------------- #
+
+
+def _emitted_values(mock_cw):
+    """{MetricName: Value} from the single put_metric_data call."""
+    kwargs = mock_cw.put_metric_data.call_args.kwargs
+    assert kwargs["Namespace"] == laf.METRIC_NAMESPACE
+    return {m["MetricName"]: m["Value"] for m in kwargs["MetricData"]}
+
+
+def test_emit_promotion_metrics_healthy_run(monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    mock_cw = MagicMock()
+    monkeypatch.setattr(laf, "_cw", mock_cw)
+    laf._emit_promotion_metrics({"promoted": 3, "skipped": 5, "gate_enabled": True})
+    vals = _emitted_values(mock_cw)
+    assert vals["EmosPromotionRan"] == 1.0
+    assert vals["EmosPromotedCount"] == 3.0
+
+
+def test_emit_promotion_metrics_errored_run_sets_ran_zero(monkeypatch) -> None:
+    """The #131 mode: kalshibot4 not importable -> handler passes {'error': ...}
+    -> EmosPromotionRan=0 so the breaching alarm fires."""
+    from unittest.mock import MagicMock
+
+    mock_cw = MagicMock()
+    monkeypatch.setattr(laf, "_cw", mock_cw)
+    laf._emit_promotion_metrics({"error": "cannot import name 'RedisClient'"})
+    vals = _emitted_values(mock_cw)
+    assert vals["EmosPromotionRan"] == 0.0
+    assert vals["EmosPromotedCount"] == 0.0
+
+
+def test_emit_promotion_metrics_gate_disabled_noop_still_ran(monkeypatch) -> None:
+    """A gate-disabled no-op is a healthy (intentional) outcome, not a failure —
+    EmosPromotionRan stays 1 (the machinery worked)."""
+    from unittest.mock import MagicMock
+
+    mock_cw = MagicMock()
+    monkeypatch.setattr(laf, "_cw", mock_cw)
+    laf._emit_promotion_metrics({"promoted": 0, "skipped": 0, "gate_enabled": False})
+    vals = _emitted_values(mock_cw)
+    assert vals["EmosPromotionRan"] == 1.0
+    assert vals["EmosPromotedCount"] == 0.0
+
+
+def test_emit_promotion_metrics_swallows_cloudwatch_error(monkeypatch) -> None:
+    """Telemetry must never break the audit — a put_metric_data failure is logged,
+    not raised."""
+    from unittest.mock import MagicMock
+
+    mock_cw = MagicMock()
+    mock_cw.put_metric_data.side_effect = RuntimeError("throttled")
+    monkeypatch.setattr(laf, "_cw", mock_cw)
+    # Must not raise.
+    laf._emit_promotion_metrics({"promoted": 1})

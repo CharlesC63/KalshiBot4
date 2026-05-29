@@ -532,6 +532,44 @@ def _put_metrics(metrics):
         _cw.put_metric_data(Namespace=METRIC_NAMESPACE, MetricData=payload[i:i+20])
 
 
+def _emit_promotion_metrics(promotion, now=None):
+    """Emit the EMOS promotion-result metrics (observability alarms, P0.7).
+
+    Two CloudWatch metrics in KB4/Calibration back the ``kb4-promotion-stalled``
+    alarm — the #131 ("candidate->canonical promotion stranded a clean fit, so
+    canonical silently stopped refreshing") detector:
+
+      * ``EmosPromotionRan`` — 1 when ``promote_all_candidates`` completed and
+        returned a normal summary, 0 when it errored or no-op'd. The classic
+        #131 failure is the lazy ``import kalshibot4`` inside the promotion path
+        raising in a Lambda that lacks the package -> the handler catches it and
+        passes ``{"error": ...}`` here -> we emit 0. The alarm
+        (TreatMissingData=breaching) therefore fires on BOTH an errored run and a
+        missing nightly run.
+      * ``EmosPromotedCount`` — number of (station, target) pairs promoted this
+        run, for dashboards / a secondary "nothing promoted for a long window"
+        view. Note: promoting 0 on a healthy night is normal (no candidate beat
+        canonical), so the alarm deliberately keys on EmosPromotionRan, not this.
+
+    Uses the module-level boto3 ``_cw`` client (available even when the
+    kalshibot4 package is not importable, since the audit handler is standalone).
+    Best-effort: a metric-emit failure must never break the audit.
+    """
+    ts = now or dt.datetime.now(dt.timezone.utc)
+    promotion = promotion or {}
+    ran = 0.0 if ("error" in promotion or not promotion) else 1.0
+    promoted = float(promotion.get("promoted", 0) or 0)
+    payload = [
+        {"MetricName": "EmosPromotionRan", "Timestamp": ts, "Value": ran, "Unit": "Count"},
+        {"MetricName": "EmosPromotedCount", "Timestamp": ts, "Value": promoted, "Unit": "Count"},
+    ]
+    try:
+        _cw.put_metric_data(Namespace=METRIC_NAMESPACE, MetricData=payload)
+        LOG.info("EMOS_PROMOTION metrics: ran=%.0f promoted=%.0f", ran, promoted)
+    except Exception as e:  # noqa: BLE001 -- never block the audit on telemetry
+        LOG.warning("EMOS promotion metric emit failed: %s", e)
+
+
 # ===================================================================== #
 # EMOS candidate -> verify -> promote (FIX-EMOS-9)                       #
 # --------------------------------------------------------------------- #
@@ -904,6 +942,11 @@ def lambda_handler(event, context):
     except Exception as exc:
         LOG.exception("EMOS promotion step failed; continuing: %s", exc)
         promotion = {"error": str(exc)}
+
+    # P0.7: emit the promotion-result metrics regardless of outcome. An errored
+    # run (e.g. kalshibot4 not importable -> #131) emits EmosPromotionRan=0; a
+    # missing nightly run emits nothing — both trip the breaching alarm.
+    _emit_promotion_metrics(promotion, now=now)
 
     return {
         "statusCode": 200,

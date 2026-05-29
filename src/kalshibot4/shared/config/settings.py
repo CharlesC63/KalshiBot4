@@ -224,5 +224,19 @@ class Settings(BaseSettings):
     # no-op.
     PROMOTION_GATE_ENABLED: bool = True
 
+    # --- Operational metrics -> CloudWatch (observability alarms, P0.7) ---
+    # KB4 agents emit Prometheus metrics to a Grafana stack that pages nobody.
+    # The paging channel is CloudWatch alarms -> SNS kb4-alerts. When enabled,
+    # the trading + ingestion agents run a periodic flush loop that mirrors a
+    # handful of liveness / risk signals (heartbeat, daily PnL, equity drawdown,
+    # gating rejects, forecast freshness, EMOS v1 fallbacks) into CloudWatch via
+    # the shared CloudWatchClient, so the P0.7 alarms have real metrics to watch
+    # and TreatMissingData=breaching becomes meaningful (a dead loop -> missing
+    # datapoints -> page). Emission is best-effort; a CloudWatch/IAM failure can
+    # never crash the trading loop. Set CLOUDWATCH_OPS_METRICS_ENABLED=false to
+    # restore the prior Prometheus-only behaviour exactly.
+    CLOUDWATCH_OPS_METRICS_ENABLED: bool = True
+    CLOUDWATCH_OPS_FLUSH_SEC: int = 60
+
 
 settings = Settings()
