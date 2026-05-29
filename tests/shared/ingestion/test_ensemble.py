@@ -73,6 +73,63 @@ def test_build_daily_extremes_empty():
     assert max_df.empty and min_df.empty
 
 
+def _straddle_frame(model: str, n_members: int) -> pd.DataFrame:
+    """24 hourly rows on UTC day 2026-04-18 with temp rising monotonically with
+    the UTC hour. For KLAX (LST = UTC-8h, DST-ignored) these 24 UTC-hours span
+    TWO local days, so local-day extremes must differ from the UTC-day result."""
+    from datetime import UTC
+
+    base = datetime(2026, 4, 18, 0, 0, tzinfo=UTC)
+    rows = []
+    for m in range(n_members):
+        for h in range(24):
+            rows.append(
+                {
+                    "valid_time": base + timedelta(hours=h),
+                    "model": model,
+                    "member": m,
+                    "temp_2m_c": float(h),  # rises 0 → 23 °C across the UTC day
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def test_build_daily_extremes_local_day_differs_from_utc_for_western_station():
+    """Worked KLAX example: UTC bins all 24 hours into one day; LST splits them
+    across 04-17 (UTC 00-07) and 04-18 (UTC 08-23), changing both extremes."""
+    raw = _straddle_frame("gfs", 2)
+
+    max_utc, min_utc = _build_daily_extremes(raw)  # flag-off → legacy UTC day
+    max_loc, min_loc = _build_daily_extremes(raw, "KLAX", use_local_day=True)
+
+    utc_dates = sorted(set(max_utc.index.get_level_values("valid_date")))
+    loc_dates = sorted(set(max_loc.index.get_level_values("valid_date")))
+    assert utc_dates == [date(2026, 4, 18)]
+    assert loc_dates == [date(2026, 4, 17), date(2026, 4, 18)]
+
+    # UTC-day max is hour 23 (23 °C → 73.4 °F). Local 04-17 only sees UTC hours
+    # 00-07, so its max (hour 7 = 7 °C → 44.6 °F) is strictly cooler.
+    utc_max_f = max_utc.loc[(date(2026, 4, 18), "gfs")].max()
+    loc_0417_max_f = max_loc.loc[(date(2026, 4, 17), "gfs")].max()
+    assert utc_max_f == pytest.approx(73.4)
+    assert loc_0417_max_f == pytest.approx(44.6)
+    assert loc_0417_max_f < utc_max_f
+
+    # UTC-day min is hour 0 (0 °C → 32 °F), which belongs to local 04-17, so
+    # local 04-18's min (hour 8 = 8 °C → 46.4 °F) is strictly warmer.
+    utc_min_f = min_utc.loc[(date(2026, 4, 18), "gfs")].min()
+    loc_0418_min_f = min_loc.loc[(date(2026, 4, 18), "gfs")].min()
+    assert utc_min_f == pytest.approx(32.0)
+    assert loc_0418_min_f == pytest.approx(46.4)
+    assert loc_0418_min_f > utc_min_f
+
+
+def test_build_daily_extremes_local_day_requires_station():
+    raw = _straddle_frame("gfs", 1)
+    with pytest.raises(ValueError):
+        _build_daily_extremes(raw, use_local_day=True)  # station_icao omitted
+
+
 def test_compute_grand_ensemble_pdf_concatenates_in_canonical_order():
     # Build max_temps with GFS=2 members, IFS=3 members, AIFS=1 member for one date.
     target_date = date(2026, 4, 18)
