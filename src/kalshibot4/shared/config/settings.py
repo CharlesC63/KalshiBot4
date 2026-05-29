@@ -195,5 +195,20 @@ class Settings(BaseSettings):
     TAIL_CAL_ISOTONIC: bool = False
     TAIL_CAL_ISOTONIC_CAP: float = 3.0
 
+    # --- Readiness gate (refuse to trade uncalibrated markets) ---
+    # A (station, target) whose EMOS calibration is still identity passthrough
+    # (a==0, b==1, c==1, d==1) or whose fit used fewer than
+    # READINESS_MIN_TRAINING_N samples has effectively NOT been calibrated: its
+    # CalibratedForecast is the raw ensemble Gaussian wearing a "calibrated"
+    # label. The 60-day OOS review showed trading those markets (e.g. Denver-max,
+    # Philadelphia) loses money, so the decision pipeline refuses to open
+    # positions on them (rejection reason "uncalibrated_market") BEFORE computing
+    # settlement probability. Flag-gated and backward-compatible: set
+    # READINESS_GATE_ENABLED=false to restore the prior behaviour exactly.
+    # READINESS_MIN_TRAINING_N is the minimum EMOS training sample size a market
+    # must have before it is considered calibrated (>= the floor passes).
+    READINESS_GATE_ENABLED: bool = True
+    READINESS_MIN_TRAINING_N: int = 120
+
 
 settings = Settings()

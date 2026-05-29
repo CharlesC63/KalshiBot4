@@ -16,6 +16,7 @@ from kalshibot4.agents.trading import risk_state_redis as rsr
 from kalshibot4.agents.trading.decision_pipeline import (
     DecisionContext,
     _inter_model_std,
+    _is_uncalibrated_market,
     build_default_context,
     decide_and_execute,
 )
@@ -35,22 +36,46 @@ def context(rc: RedisClient) -> DecisionContext:
     return build_default_context(rc)
 
 
+# Canonical well-calibrated EMOS params: non-identity coefficients (a!=0 so the
+# identity-passthrough check is False) and training_n comfortably above the
+# default READINESS_MIN_TRAINING_N=120. Seeded by default so the readiness gate
+# (default ON) lets these forecasts through to the behaviour under test. Only
+# read/serialised, never mutated — safe to share across tests.
+_CALIBRATED_PARAMS = EMOSParams(
+    station="KNYC",
+    target="max",
+    a=0.2,
+    b=0.98,
+    c=1.4,
+    d=0.9,
+    training_n=300,
+    crps_score=1.0,
+)
+
+
 def _seed_forecast(
     rc: RedisClient,
     mu: float = 90.0,
     sigma: float = 2.0,
     valid_date: str = "2026-04-18",
+    *,
+    params: EMOSParams | None = None,
 ) -> None:
     """Seed a CalibratedForecast in Redis — mu=90F, sigma=2F, KNYC max.
 
     ``valid_date`` must match the date embedded in the test ticker
     (``KXHIGHNY-26APR18-T85`` -> ``2026-04-18``) for the read in
     ``decision_pipeline._decide_and_execute_inner`` to hit.
+
+    ``params`` overrides the EMOS params carried on the forecast; it defaults to
+    a well-calibrated set so the readiness gate does not reject the seeded
+    market. Pass identity-passthrough or low-``training_n`` params to exercise
+    the gate.
     """
     fc = CalibratedForecast(
         mu_cal=mu,
         sigma_cal=sigma,
-        params_used=EMOSParams(station="KNYC", target="max", crps_score=1.0),
+        params_used=params if params is not None else _CALIBRATED_PARAMS,
         valid_date=valid_date,
         station="KNYC",
         grand_ensemble_mean=mu,
@@ -412,3 +437,152 @@ async def test_sigma_floor_disabled_leaves_sigma_unchanged(
     await decide_and_execute("KXHIGHNY-26APR18-T85", _book(), context)
 
     assert captured["sigma_cal"] == pytest.approx(1.0)
+
+
+# ---- Readiness gate: refuse to trade uncalibrated (station, target) ----
+
+
+def _spy_settlement_called(monkeypatch) -> dict:
+    """Record whether `compute_settlement_probability` was reached. The readiness
+    gate sits BEFORE settlement, so ``called`` is a precise proxy for "the gate
+    let this market through" — it cannot be set by any later reject."""
+    state = {"called": False}
+    real = decision_pipeline.compute_settlement_probability
+
+    def _spy(forecast, *args, **kwargs):
+        state["called"] = True
+        return real(forecast, *args, **kwargs)
+
+    monkeypatch.setattr(decision_pipeline, "compute_settlement_probability", _spy)
+    return state
+
+
+def _reject_counter(station: str, target: str) -> float:
+    """Current value of `kb4_uncalibrated_market_reject_total{station,target}`."""
+    from prometheus_client import REGISTRY
+
+    val = REGISTRY.get_sample_value(
+        "kb4_uncalibrated_market_reject_total",
+        {"station": station, "target": target},
+    )
+    return float(val or 0.0)
+
+
+def test_is_uncalibrated_market_predicate() -> None:
+    # Identity passthrough (a=0,b=1,c=1,d=1 defaults) is uncalibrated even with a
+    # large training_n.
+    assert _is_uncalibrated_market(EMOSParams(training_n=10_000), 120) is True
+    # Real coefficients but under-trained -> uncalibrated.
+    assert _is_uncalibrated_market(EMOSParams(a=0.2, b=0.98, training_n=50), 120) is True
+    # Well-fit and enough samples -> calibrated.
+    assert (
+        _is_uncalibrated_market(EMOSParams(a=0.2, b=0.98, c=1.4, d=0.9, training_n=300), 120)
+        is False
+    )
+    # Boundary: exactly at the floor counts as calibrated (>= threshold).
+    assert _is_uncalibrated_market(EMOSParams(a=0.2, training_n=120), 120) is False
+    # No params at all -> uncalibrated.
+    assert _is_uncalibrated_market(None, 120) is True
+
+
+async def test_rejects_uncalibrated_identity_passthrough(
+    rc: RedisClient,
+    context: DecisionContext,
+    placed_orders: list[dict],
+    monkeypatch,
+) -> None:
+    """Identity-passthrough EMOS params (a=0,b=1,c=1,d=1) are rejected as
+    ``uncalibrated_market`` even though training_n is high and the edge is strong
+    enough to otherwise trade. The gate fires BEFORE settlement and bumps the
+    per-(station,target) reject counter."""
+    before = _reject_counter("KNYC", "max")
+    _seed_forecast(
+        rc,
+        mu=95.0,
+        sigma=1.5,
+        params=EMOSParams(station="KNYC", target="max", training_n=300, crps_score=1.0),
+    )
+    rsr.set_bankroll(rc, 100_000)
+    settlement = _spy_settlement_called(monkeypatch)
+
+    result = await decide_and_execute("KXHIGHNY-26APR18-T85", _book(bid=40, ask=50), context)
+
+    assert result is None
+    assert placed_orders == []
+    # Gate short-circuited before any settlement probability was computed.
+    assert settlement["called"] is False
+    # Counter incremented exactly once for this (station, target).
+    assert _reject_counter("KNYC", "max") == pytest.approx(before + 1.0)
+
+
+async def test_rejects_uncalibrated_low_training_n(
+    rc: RedisClient,
+    context: DecisionContext,
+    placed_orders: list[dict],
+    monkeypatch,
+) -> None:
+    """Non-identity params but training_n below the floor (120) are rejected via
+    the training_n branch."""
+    _seed_forecast(
+        rc,
+        mu=95.0,
+        sigma=1.5,
+        params=EMOSParams(
+            station="KNYC",
+            target="max",
+            a=0.2,
+            b=0.98,
+            c=1.4,
+            d=0.9,
+            training_n=50,
+            crps_score=1.0,
+        ),
+    )
+    rsr.set_bankroll(rc, 100_000)
+    settlement = _spy_settlement_called(monkeypatch)
+
+    result = await decide_and_execute("KXHIGHNY-26APR18-T85", _book(bid=40, ask=50), context)
+
+    assert result is None
+    assert placed_orders == []
+    assert settlement["called"] is False
+
+
+async def test_well_calibrated_market_passes_readiness_gate(
+    rc: RedisClient,
+    context: DecisionContext,
+    placed_orders: list[dict],
+    monkeypatch,
+) -> None:
+    """Well-fit params (non-identity, training_n >= 120) clear the gate, so the
+    pipeline proceeds to compute settlement probability."""
+    _seed_forecast(rc, mu=95.0, sigma=1.5)  # default _CALIBRATED_PARAMS, training_n=300
+    rsr.set_bankroll(rc, 100_000)
+    settlement = _spy_settlement_called(monkeypatch)
+
+    await decide_and_execute("KXHIGHNY-26APR18-T85", _book(bid=40, ask=50), context)
+
+    assert settlement["called"] is True
+
+
+async def test_readiness_gate_disabled_allows_uncalibrated(
+    rc: RedisClient,
+    context: DecisionContext,
+    placed_orders: list[dict],
+    monkeypatch,
+) -> None:
+    """Flag-off path: identity-passthrough params that would otherwise be
+    rejected reach settlement when READINESS_GATE_ENABLED=false."""
+    monkeypatch.setattr(kb4_settings, "READINESS_GATE_ENABLED", False)
+    _seed_forecast(
+        rc,
+        mu=95.0,
+        sigma=1.5,
+        params=EMOSParams(station="KNYC", target="max", training_n=0, crps_score=1.0),
+    )
+    rsr.set_bankroll(rc, 100_000)
+    settlement = _spy_settlement_called(monkeypatch)
+
+    await decide_and_execute("KXHIGHNY-26APR18-T85", _book(bid=40, ask=50), context)
+
+    assert settlement["called"] is True
