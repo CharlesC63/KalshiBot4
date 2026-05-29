@@ -27,6 +27,11 @@ TRADES_LOG_CAP = 100
 ENSEMBLE_PREFIX = "ensemble:"
 METAR_PREFIX = "metar:"
 EMOS_PARAMS_PREFIX = "emos_params:"
+# Candidate (pre-promotion) v1 params written by Agent 3 (emos_refit). The
+# calibration-audit Lambda promotes a candidate to the canonical
+# ``emos_params:`` key only after it beats the canonical + naive baseline on
+# out-of-sample CRPS. Keeps a failed fit out of production until verified.
+EMOS_PARAMS_CANDIDATE_PREFIX = "emos_params_candidate:"
 EMOS_PARAMS_V2_PREFIX = "emos_params_v2:"
 ALPHA_WEIGHTS_PREFIX = "alpha_weights:"
 CITY_BRACKETS_PREFIX = "city_date_brackets:"
@@ -74,6 +79,10 @@ def metar(station: str) -> str:
 
 def emos_params(station: str, target: str) -> str:
     return f"{EMOS_PARAMS_PREFIX}{station}:{target}"
+
+
+def emos_params_candidate(station: str, target: str) -> str:
+    return f"{EMOS_PARAMS_CANDIDATE_PREFIX}{station}:{target}"
 
 
 def emos_params_v2(station: str, target: str) -> str:

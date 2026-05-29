@@ -210,6 +210,24 @@ class RedisClient:
         key = K.emos_params(params.station, params.target)
         self.conn.set(key, _dumps(params), ex=settings.REDIS_TTL_EMOS_PARAMS)
 
+    # ---- EMOS candidate params (Agent 3 → calibration-audit promotion) ----
+    # The latest candidate fit for a (station, target). Written by emos_refit
+    # instead of the canonical key when the promotion gate is enabled; the
+    # audit Lambda reads it, verifies it, and only then publishes canonical.
+
+    def get_emos_params_candidate(self, station: str, target: str) -> EMOSParams | None:
+        key = K.emos_params_candidate(station, target)
+        payload = _loads(self.conn.get(key))
+        if not payload or not _check_schema(payload, key):
+            return None
+        return EMOSParams(
+            **{k: v for k, v in payload.items() if k in EMOSParams.__dataclass_fields__}
+        )
+
+    def set_emos_params_candidate(self, params: EMOSParams) -> None:
+        key = K.emos_params_candidate(params.station, params.target)
+        self.conn.set(key, _dumps(params), ex=settings.REDIS_TTL_EMOS_PARAMS)
+
     # ---- EMOS params v2 (Agent 3 → Agent 1, 4) ----
     # Separate key family (`emos_params_v2:`) so v1 consumers continue to
     # read 4-param payloads untouched while v2-aware consumers read the

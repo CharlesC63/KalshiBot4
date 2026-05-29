@@ -148,6 +148,26 @@ class S3Client:
     def set_emos_params(self, params: EMOSParams) -> None:
         self._put_json(P.emos_params(params.station, params.target), params)
 
+    # ---- EMOS candidate params (Agent 3 → calibration-audit promotion) ----
+    # Timestamped pre-promotion params. Mirrors set/get_emos_params but lives
+    # under emos_params_candidate/<timestamp>/ so each refit run is retained for
+    # audit + operator force-recovery; the audit Lambda promotes to canonical.
+
+    def get_emos_params_candidate(
+        self, timestamp: str, station: str, target: str
+    ) -> EMOSParams | None:
+        payload = self._get_json(P.emos_params_candidate(timestamp, station, target))
+        if payload is None:
+            return None
+        return EMOSParams(
+            **{k: v for k, v in payload.items() if k in EMOSParams.__dataclass_fields__}
+        )
+
+    def set_emos_params_candidate(self, params: EMOSParams, timestamp: str) -> None:
+        self._put_json(
+            P.emos_params_candidate(timestamp, params.station, params.target), params
+        )
+
     # ---- EMOS params v2 (Agent 3 → Agent 1, 4) ----
     # Lives under `emos_params_v2/` so v1 consumers still read the 4-param
     # JSON at `emos_params/` untouched. Schema check runs against

@@ -532,6 +532,297 @@ def _put_metrics(metrics):
         _cw.put_metric_data(Namespace=METRIC_NAMESPACE, MetricData=payload[i:i+20])
 
 
+# ===================================================================== #
+# EMOS candidate -> verify -> promote (FIX-EMOS-9)                       #
+# --------------------------------------------------------------------- #
+# emos_refit now writes CANDIDATE params (Redis emos_params_candidate: + a    #
+# timestamped S3 emos_params_candidate/<ts>/ blob) instead of canonical. This #
+# step scores each candidate on a recent window and promotes it to the         #
+# canonical emos_params: key ONLY when it beats BOTH the current canonical     #
+# params AND the naive climatology baseline. Canonical is never overwritten    #
+# without passing.                                                             #
+#                                                                              #
+# CAVEAT (see _load_holdout / _recent_crps): the candidate was fit on the full #
+# 30-day window, so the recent-window score is IN-SAMPLE for the candidate —   #
+# this is a relative candidate-vs-canonical comparison plus a baseline floor,  #
+# NOT a true out-of-sample test. It reliably catches grossly-bad fits and a    #
+# stale/legacy canonical; a genuinely-OOS evaluation (reserve the holdout at   #
+# fit time) is a follow-up. Force-promotion is the documented exception to the #
+# gate and is OPERATOR-INITIATED via the CLI (--force-timestamp); the          #
+# scheduled handler never force-promotes.                                      #
+#                                                                              #
+# Reuses the shared CRPS/baseline utilities so the gate matches production     #
+# scoring exactly (kalshibot4.shared.calibration.emos.score / crps, and        #
+# scripts.backtest.baselines.climatology). Those imports are LAZY so the       #
+# settlement-audit handler above keeps importing/running standalone even when  #
+# the kalshibot4 package is not on the Lambda path. NOTE (deploy, out of scope #
+# here): the promotion step requires kalshibot4 + scripts importable in the    #
+# Lambda runtime (layer / packaged zip); without it the step logs and no-ops.  #
+
+PROMOTION_GATE_ENABLED = os.environ.get(
+    "PROMOTION_GATE_ENABLED", "true"
+).strip().lower() not in ("0", "false", "no", "off")
+# Operator force-promote timestamp. Read here only as the DEFAULT for the
+# `--force-timestamp` CLI flag; the scheduled lambda_handler deliberately does
+# NOT honour it, so a left-set env var can never become a persistent gate bypass.
+EMOS_PROMOTE_FORCE_TIMESTAMP = os.environ.get("EMOS_PROMOTE_FORCE_TIMESTAMP", "").strip()
+# Recent days scored for the promotion comparison. Must be smaller than
+# TRAINING_N_WINDOW_DAYS so there is an earlier train portion for the baseline;
+# clamp defensively so a misconfiguration degrades to a stricter gate, not a crash.
+PROMOTION_HOLDOUT_DAYS = int(os.environ.get("PROMOTION_HOLDOUT_DAYS", "14"))
+if PROMOTION_HOLDOUT_DAYS >= TRAINING_N_WINDOW_DAYS:
+    _clamped = max(1, TRAINING_N_WINDOW_DAYS // 2)
+    LOG.warning(
+        "PROMOTION_HOLDOUT_DAYS=%d >= TRAINING_N_WINDOW_DAYS=%d; clamping to %d "
+        "so the baseline keeps an earlier train portion",
+        PROMOTION_HOLDOUT_DAYS,
+        TRAINING_N_WINDOW_DAYS,
+        _clamped,
+    )
+    PROMOTION_HOLDOUT_DAYS = _clamped
+
+
+def _decide_promotion(candidate_crps, canonical_crps, baseline_crps, *, gate_enabled, force):
+    """Pure promotion decision. Returns ``(promote: bool, reason: str)``.
+
+    Invariant: canonical is NEVER promoted-over without passing, except under an
+    explicit operator ``force`` override. A candidate passes only when it beats
+    BOTH the naive baseline AND the current canonical (when one exists).
+
+    Precedence: force > gate-disabled > missing-candidate > missing-baseline >
+    beats-baseline > beats-canonical.
+    """
+    if force:
+        return True, "force_override"
+    if not gate_enabled:
+        return False, "gate_disabled"
+    if candidate_crps is None:
+        return False, "no_candidate"
+    if baseline_crps is None:
+        return False, "no_baseline"
+    if not (candidate_crps < baseline_crps):
+        return False, "fails_baseline"
+    if canonical_crps is not None and not (candidate_crps < canonical_crps):
+        return False, "not_better_than_canonical"
+    return True, "passed"
+
+
+def _recent_crps(params, means, stds, obs):
+    """Mean CRPS for an EMOSParams over the recent comparison window.
+
+    Reuses ``kalshibot4.shared.calibration.emos.score`` so the gate's CRPS is
+    computed identically to the fitter's verification metric. NOTE: the candidate
+    was fit on a window that overlaps this recent window, so for the candidate
+    this score is IN-SAMPLE — it is used for a relative candidate-vs-canonical
+    comparison (both scored on the same window), not as a true OOS guarantee.
+    """
+    from kalshibot4.shared.calibration.emos import score
+
+    return float(score(means, stds, obs, params)["crps"])
+
+
+def _baseline_crps(train_obs, holdout_obs):
+    """Naive climatology baseline CRPS on the holdout.
+
+    Reuses ``scripts.backtest.baselines.climatology`` (constant forecast =
+    training-obs mean ± std) scored with the shared Gaussian CRPS. A candidate
+    must beat this to be considered "better than doing nothing".
+    """
+    import numpy as np
+
+    from kalshibot4.shared.calibration.emos import crps_gaussian_batch
+    from scripts.backtest.baselines import climatology
+
+    mu_arr, sigma_arr = climatology(np.asarray(train_obs, dtype=float), len(holdout_obs))
+    return float(
+        np.mean(crps_gaussian_batch(mu_arr, sigma_arr, np.asarray(holdout_obs, dtype=float)))
+    )
+
+
+def _load_holdout(s3, station, target, now=None):
+    """Load ``(means, stds, obs, train_obs)`` from S3 training_samples.
+
+    ``means/stds/obs`` are the most-recent ``PROMOTION_HOLDOUT_DAYS`` — the window
+    candidate and canonical are *both* scored on. ``train_obs`` are the earlier
+    samples in the ``TRAINING_N_WINDOW_DAYS`` window, used to fit the climatology
+    baseline. Reuses ``S3Client.list_training_samples`` (observation!=None only).
+
+    Caveat: the candidate was fit on the full window, so this recent window is
+    IN-SAMPLE for the candidate (see ``_recent_crps``). The comparison is fair
+    (same window for both) but is not a true out-of-sample test.
+    """
+    now = now or dt.datetime.now(dt.UTC)
+    today = now.date()
+    since = (today - dt.timedelta(days=TRAINING_N_WINDOW_DAYS)).isoformat()
+    until = today.isoformat()
+    cutoff = (today - dt.timedelta(days=PROMOTION_HOLDOUT_DAYS)).isoformat()
+    samples = s3.list_training_samples(station, target, since, until)
+    hold = [s for s in samples if s.valid_date >= cutoff]
+    train = [s for s in samples if s.valid_date < cutoff]
+    means = [s.ensemble_mean for s in hold]
+    stds = [s.ensemble_std for s in hold]
+    obs = [s.observation for s in hold]
+    # Fall back to the holdout obs for the baseline if there is no earlier train
+    # portion (small windows); the baseline is then in-sample but still a valid
+    # "do-nothing" reference for the gate.
+    train_obs = [s.observation for s in train] or list(obs)
+    return means, stds, obs, train_obs
+
+
+def promote_one(
+    station,
+    target,
+    s3,
+    redis_client,
+    *,
+    candidate_timestamp=None,
+    gate_enabled=None,
+    force=False,
+    holdout=None,
+    train_obs=None,
+    now=None,
+):
+    """Verify one (station, target) candidate and promote it on a pass.
+
+    ``candidate_timestamp`` loads a specific historical S3 candidate (operator
+    force-recovery); otherwise the latest Redis candidate is used. ``holdout`` =
+    ``(means, stds, obs)`` and ``train_obs`` may be injected (tests); otherwise
+    they are loaded from S3. Writes canonical (S3 + Redis) ONLY when promoting.
+    Returns a structured decision dict (also logged).
+    """
+    if gate_enabled is None:
+        gate_enabled = PROMOTION_GATE_ENABLED
+
+    if candidate_timestamp:
+        candidate = s3.get_emos_params_candidate(candidate_timestamp, station, target)
+    else:
+        candidate = redis_client.get_emos_params_candidate(station, target)
+
+    decision = {
+        "event": "emos_promotion",
+        "station": station,
+        "target": target,
+        "candidate_timestamp": candidate_timestamp,
+        "gate_enabled": gate_enabled,
+        "force": bool(force),
+        "candidate_crps": None,
+        "canonical_crps": None,
+        "baseline_crps": None,
+    }
+
+    if candidate is None:
+        decision.update(promoted=False, reason="no_candidate")
+        LOG.info("EMOS_PROMOTION %s", json.dumps(decision, default=str))
+        return decision
+
+    if force:
+        # Operator override: bypass the CRPS gate. Log loudly — this overwrites
+        # canonical with UNVERIFIED params and should only happen via the CLI.
+        LOG.warning(
+            "EMOS_PROMOTION FORCE-PROMOTING %s/%s from candidate_timestamp=%s "
+            "(CRPS gate bypassed)",
+            station,
+            target,
+            candidate_timestamp,
+        )
+        promote, reason = _decide_promotion(None, None, None, gate_enabled=gate_enabled, force=True)
+    else:
+        canonical = s3.get_emos_params(station, target)
+        if holdout is None:
+            means, stds, obs, train_obs = _load_holdout(s3, station, target, now)
+        else:
+            means, stds, obs = holdout
+            if train_obs is None:
+                train_obs = list(obs)
+        if len(obs) == 0:
+            decision.update(promoted=False, reason="insufficient_holdout")
+            LOG.info("EMOS_PROMOTION %s", json.dumps(decision, default=str))
+            return decision
+        decision["candidate_crps"] = _recent_crps(candidate, means, stds, obs)
+        decision["canonical_crps"] = (
+            _recent_crps(canonical, means, stds, obs) if canonical is not None else None
+        )
+        decision["baseline_crps"] = _baseline_crps(train_obs, obs)
+        promote, reason = _decide_promotion(
+            decision["candidate_crps"],
+            decision["canonical_crps"],
+            decision["baseline_crps"],
+            gate_enabled=gate_enabled,
+            force=False,
+        )
+
+    if promote:
+        s3.set_emos_params(candidate)
+        redis_client.set_emos_params(candidate)
+
+    decision.update(promoted=bool(promote), reason=reason)
+    LOG.info("EMOS_PROMOTION %s", json.dumps(decision, default=str))
+    return decision
+
+
+def promote_all_candidates(
+    s3=None,
+    redis_client=None,
+    *,
+    gate_enabled=None,
+    force_timestamp=None,
+    pairs=None,
+    now=None,
+):
+    """Run promotion across every (station, target). Returns an aggregate summary.
+
+    When the gate is disabled and there is no force timestamp, this is a no-op
+    (emos_refit already wrote canonical directly under the legacy path). Builds
+    S3Client/RedisClient from settings unless injected (tests).
+    """
+    if gate_enabled is None:
+        gate_enabled = PROMOTION_GATE_ENABLED
+    force = bool(force_timestamp)
+
+    if not gate_enabled and not force:
+        LOG.info("EMOS_PROMOTION skipped: gate disabled and no force timestamp")
+        return {"promoted": 0, "skipped": 0, "gate_enabled": False, "decisions": []}
+
+    if s3 is None or redis_client is None:
+        from kalshibot4.shared.redis.client import RedisClient
+        from kalshibot4.shared.s3.client import S3Client
+
+        s3 = s3 or S3Client.from_settings()
+        redis_client = redis_client or RedisClient.from_settings()
+
+    if pairs is None:
+        pairs = [(st, tg) for st in TRAINING_STATIONS for tg in TRAINING_TARGETS]
+
+    decisions = []
+    for station, target in pairs:
+        try:
+            decisions.append(
+                promote_one(
+                    station,
+                    target,
+                    s3,
+                    redis_client,
+                    candidate_timestamp=force_timestamp,
+                    gate_enabled=gate_enabled,
+                    force=force,
+                    now=now,
+                )
+            )
+        except Exception as exc:  # one bad pair must not strand the rest
+            LOG.exception("EMOS_PROMOTION error %s/%s: %s", station, target, exc)
+            decisions.append(
+                {"station": station, "target": target, "promoted": False, "reason": "error"}
+            )
+
+    promoted = sum(1 for d in decisions if d.get("promoted"))
+    return {
+        "promoted": promoted,
+        "skipped": len(decisions) - promoted,
+        "gate_enabled": gate_enabled,
+        "decisions": decisions,
+    }
+
+
 def lambda_handler(event, context):
     LOG.info("Starting calibration audit")
     api_key = _get_secret(SECRET_API_KEY).strip()
@@ -597,6 +888,23 @@ def lambda_handler(event, context):
         alerted = True
         LOG.info("Published SNS alert: %s", subject)
 
+    # FIX-EMOS-9: verify + promote EMOS candidates. ALWAYS gated here — the
+    # scheduled run never force-promotes (force is operator-initiated via the
+    # CLI only, so a left-set env var can't become a persistent gate bypass).
+    # Best-effort: a promotion failure (e.g. kalshibot4 not on the Lambda path)
+    # must never break the audit.
+    try:
+        promotion = promote_all_candidates(now=now)
+        LOG.info(
+            "EMOS promotion: promoted=%s skipped=%s gate_enabled=%s",
+            promotion.get("promoted"),
+            promotion.get("skipped"),
+            promotion.get("gate_enabled"),
+        )
+    except Exception as exc:
+        LOG.exception("EMOS promotion step failed; continuing: %s", exc)
+        promotion = {"error": str(exc)}
+
     return {
         "statusCode": 200,
         "settlements_total": len(settlements),
@@ -608,4 +916,38 @@ def lambda_handler(event, context):
         # FIX-EMOS-4: surface freshness snapshot for log replay / on-demand
         # invocations. CW metrics + alarms remain the durable channel.
         "freshness": freshness_snapshots,
+        # FIX-EMOS-9: compact promotion summary (full per-target decisions are logged).
+        "emos_promotion": {
+            k: promotion.get(k)
+            for k in ("promoted", "skipped", "gate_enabled", "error")
+            if k in promotion
+        },
     }
+
+
+if __name__ == "__main__":
+    import argparse
+
+    _ap = argparse.ArgumentParser(
+        description="KB4 calibration audit + EMOS candidate→canonical promotion"
+    )
+    _ap.add_argument(
+        "--promote-only",
+        action="store_true",
+        help="run ONLY the EMOS candidate→canonical promotion (skip the settlement audit)",
+    )
+    _ap.add_argument(
+        "--force-timestamp",
+        default=EMOS_PROMOTE_FORCE_TIMESTAMP,
+        help=(
+            "force-promote the candidate run at this S3 timestamp "
+            "(e.g. 20260529T120000Z), bypassing the CRPS gate — operator recovery "
+            "of a stranded-but-good candidate"
+        ),
+    )
+    _args = _ap.parse_args()
+    if _args.promote_only:
+        _summary = promote_all_candidates(force_timestamp=_args.force_timestamp or None)
+        print(json.dumps(_summary, default=str, indent=2))
+    else:
+        print(json.dumps(lambda_handler({}, None), default=str, indent=2))
