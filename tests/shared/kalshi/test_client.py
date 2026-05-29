@@ -180,3 +180,65 @@ def test_ws_apply_single_delta_removes_level():
     updated = KalshiWSClient._apply_single_delta(existing, data)
     assert updated.no_bids_raw == []
     assert updated.yes_asks == []
+
+
+# -----------------------------------------------------------------------------
+# Bug 3 / KB4-PNF-303: get_portfolio_value_cents + get_balance split
+# -----------------------------------------------------------------------------
+
+
+def test_get_portfolio_value_cents_returns_int_cents(monkeypatch):
+    """portfolio_value comes back as integer cents from /portfolio/balance."""
+    from kalshibot4.shared.kalshi import client as kalshi_client
+
+    captured = {}
+
+    def fake_request(method, path, **kwargs):
+        captured["method"] = method
+        captured["path"] = path
+        return {
+            "balance": 30203,
+            "portfolio_value": 11736,
+            "balance_dollars": "302.03",
+            "balance_breakdown": [],
+        }
+
+    monkeypatch.setattr(kalshi_client, "_request", fake_request)
+
+    value = kalshi_client.get_portfolio_value_cents()
+    assert value == 11736
+    assert isinstance(value, int)
+    assert captured == {"method": "GET", "path": "/portfolio/balance"}
+
+
+def test_get_portfolio_value_cents_missing_field_defaults_to_zero(monkeypatch):
+    """If Kalshi ever omits portfolio_value, we default to 0 (don't crash)."""
+    from kalshibot4.shared.kalshi import client as kalshi_client
+
+    monkeypatch.setattr(
+        kalshi_client,
+        "_request",
+        lambda method, path, **kwargs: {"balance": 30203},
+    )
+    assert kalshi_client.get_portfolio_value_cents() == 0
+
+
+def test_get_balance_still_returns_cash_dollars(monkeypatch):
+    """get_balance() must still return cash-only balance in dollars (float).
+
+    The Bug 3 fix splits cash (`balance`) from mark-to-market
+    (`portfolio_value`); the legacy `get_balance` contract must not change.
+    """
+    from kalshibot4.shared.kalshi import client as kalshi_client
+
+    monkeypatch.setattr(
+        kalshi_client,
+        "_request",
+        lambda method, path, **kwargs: {
+            "balance": 30203,
+            "portfolio_value": 11736,
+        },
+    )
+    bal = kalshi_client.get_balance()
+    assert bal == 302.03
+    assert isinstance(bal, float)

@@ -301,21 +301,35 @@ async def reconcile_once(
 
     new_held: set[str] = {p.ticker for p in positions if getattr(p, "contracts", 0) > 0}
 
-    # Compute mark-to-market position value using the SAME path as
-    # `compute_equity_cents` (see shared.risk.equity). This preserves the
-    # Kalshi `market_price_cents=0` workaround: the fallback ladder is
-    # `market_price_cents` (if >0) → `get_mark_fn` → `avg_price_cents`.
-    # Reconcile has no live orderbook cache, so it falls through to the
-    # conservative `avg_price_cents` fallback — equity == deployed capital
-    # from reconcile's point of view, which is what makes `daily_pnl`
-    # invariant to "cash spent on contracts" (the bug this fixes).
-    # Defect E: pass the WS-orderbook mark lookup so positions whose
-    # `market_price_cents` is 0 fall through to live mid-price instead of
-    # `avg_price_cents`. Reconcile is the canonical equity source for the
-    # health cron and SoD baselines, so cap accuracy matters here.
-    positions_value_cents = positions_market_value_cents(
-        positions, get_mark_fn=get_mark_fn
-    )
+    # Bug 3 / KB4-PNF-303 fix (Option A): use Kalshi's authoritative
+    # server-side `portfolio_value` (cents) from `/portfolio/balance` as the
+    # mark-to-market value of open positions. The previous local computation
+    # via `positions_market_value_cents` had to work around the fact that
+    # `Position.market_price_cents` is hardcoded to 0.0 in the REST parser
+    # (Kalshi's `/portfolio/positions` does NOT return a per-position mark)
+    # and fell through to the conservative `avg_price_cents` ladder, which
+    # systematically understated equity on profitable positions and
+    # overstated it on losing positions. Kalshi's `portfolio_value` is the
+    # ground-truth mid-priced mark across all open positions, so reconcile
+    # now matches what the Kalshi web UI shows.
+    #
+    # Fallback: if the call fails (network blip, rate-limit, schema change),
+    # we degrade gracefully to the previous local ladder so reconcile still
+    # makes progress rather than aborting an entire cycle.
+    try:
+        positions_value_cents = await asyncio.to_thread(
+            client.get_portfolio_value_cents
+        )
+    except Exception as exc:  # pragma: no cover - defensive fallback
+        logger.warning(
+            "reconcile: get_portfolio_value_cents failed ({}); "
+            "falling back to local positions_market_value_cents ladder",
+            exc,
+        )
+        metrics.record_error("trading", "reconcile_portfolio_value")
+        positions_value_cents = positions_market_value_cents(
+            positions, get_mark_fn=get_mark_fn
+        )
 
     # 3. Read previous Redis state.
     try:
