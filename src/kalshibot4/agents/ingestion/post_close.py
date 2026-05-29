@@ -19,11 +19,12 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from kalshibot4.shared.config import settings
 from kalshibot4.shared.config.loaders import load_stations
 from kalshibot4.shared.ingestion.nws import fetch_nws_cli_report
 from kalshibot4.shared.metrics.prometheus import (
@@ -31,11 +32,36 @@ from kalshibot4.shared.metrics.prometheus import (
     record_error,
 )
 from kalshibot4.shared.s3.client import S3Client
+from kalshibot4.shared.util.dates import local_day
 
 from .ensemble_fetcher import TARGETS
 
 if TYPE_CHECKING:  # pragma: no cover
     pass
+
+# The post-close job is scheduled after ~06:00 UTC (see module docstring). We
+# resolve each station's "yesterday" relative to that instant so western
+# stations, whose local (LST) day has not yet rolled over at 06:00 UTC, patch
+# the most-recently-*completed* local day rather than an incomplete one.
+_POST_CLOSE_REFERENCE_HOUR_UTC = 6
+
+
+def _resolve_valid_date(asof_date: date, station: str, *, use_local_day: bool) -> date:
+    """The prior completed local (LST) day to patch for ``station``.
+
+    Flag-off (legacy): ``asof_date - 1`` — a single UTC-derived date shared by
+    every station. Flag-on: the LST day immediately before the LST day that
+    contains the ~06:00 UTC post-close run instant. Eastern stations resolve to
+    ``asof_date - 1`` (unchanged); western stations resolve one day earlier
+    because their local day has not completed at 06:00 UTC, so we patch the last
+    fully-settled local day instead of one whose CLI report does not exist yet.
+    """
+    if not use_local_day:
+        return asof_date - timedelta(days=1)
+    reference = datetime.combine(
+        asof_date, time(hour=_POST_CLOSE_REFERENCE_HOUR_UTC), tzinfo=UTC
+    )
+    return local_day(reference, station) - timedelta(days=1)
 
 
 def _resolve_training_sample() -> type[Any] | None:
@@ -118,27 +144,32 @@ async def run_post_close(
     asof_date: date | None = None,
     *,
     stations: list[str] | None = None,
+    use_local_day: bool | None = None,
 ) -> dict[tuple[str, str, str], float | None]:
     """Fetch yesterday's realized obs + patch TrainingSamples.
 
     Args:
         s3: S3 client wrapper.
-        asof_date: The "today" reference. Defaults to UTC today. We patch
-            samples for `asof_date - 1 day` because the CLI is published
-            after the LST day rolls over.
+        asof_date: The "today" reference. Defaults to UTC today. The day we
+            patch is derived per-station from this reference (see below).
         stations: Optional station filter. Defaults to every station
             in `stations.yaml`.
+        use_local_day: Override for `settings.USE_STATION_LOCAL_DAY`. When the
+            flag is on we patch each station's prior completed **local (LST)**
+            day, so western stations correctly lag eastern ones; when off we
+            patch `asof_date - 1` for every station (legacy UTC behaviour).
 
     Returns:
         Mapping `(station, target, valid_date) → observation_f`. Values
-        are None where the NWS CLI wasn't available.
+        are None where the NWS CLI wasn't available. `valid_date` may differ
+        per station when `use_local_day` is on.
     """
     if asof_date is None:
         from .ensemble_fetcher import today_utc  # local to allow test monkeypatching
 
         asof_date = today_utc()
-    valid_date = asof_date - timedelta(days=1)
-    valid_date_iso = valid_date.isoformat()
+    if use_local_day is None:
+        use_local_day = settings.USE_STATION_LOCAL_DAY
 
     if stations is None:
         stations = list(load_stations().keys())
@@ -146,6 +177,8 @@ async def run_post_close(
     results: dict[tuple[str, str, str], float | None] = {}
 
     async def _work(station: str, target: str) -> None:
+        valid_date = _resolve_valid_date(asof_date, station, use_local_day=use_local_day)
+        valid_date_iso = valid_date.isoformat()
         obs = await asyncio.to_thread(_fetch_observation_sync, station, target, valid_date)
         key = (station, target, valid_date_iso)
         results[key] = obs
@@ -164,7 +197,8 @@ async def run_post_close(
 
     n_obs = sum(1 for v in results.values() if v is not None)
     logger.info(
-        f"Post-close cycle complete for {valid_date_iso}: "
+        f"Post-close cycle complete (asof {asof_date.isoformat()}, "
+        f"local_day={'on' if use_local_day else 'off'}): "
         f"{n_obs}/{len(results)} observations patched"
     )
     return results

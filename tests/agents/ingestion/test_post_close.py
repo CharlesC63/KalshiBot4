@@ -113,3 +113,36 @@ async def test_run_post_close_handles_missing_cli(s3: S3Client) -> None:
         )
     assert results[("KNYC", "max", "2026-04-17")] is None
     assert results[("KNYC", "min", "2026-04-17")] is None
+
+
+@pytest.mark.asyncio
+async def test_run_post_close_resolves_local_day_per_station(s3: S3Client) -> None:
+    """Flag-on: a western station patches an earlier (last fully-settled LST)
+    day than the legacy UTC logic, while an eastern station is unchanged.
+
+    At the ~06:00 UTC run instant on 2026-04-18, KLAX (UTC-8 std) is still on its
+    04-17 local day, so the last *completed* local day is 04-16; KNYC (UTC-5 std)
+    has already closed out 04-17. Asserting on result keys only, so this does not
+    depend on Agent 3's TrainingSample contract."""
+    with patch.object(post_close, "fetch_nws_cli_report", return_value=_cli()):
+        legacy = await post_close.run_post_close(
+            s3,
+            asof_date=date(2026, 4, 18),
+            stations=["KLAX", "KNYC"],
+            use_local_day=False,
+        )
+        local = await post_close.run_post_close(
+            s3,
+            asof_date=date(2026, 4, 18),
+            stations=["KLAX", "KNYC"],
+            use_local_day=True,
+        )
+
+    # Legacy UTC: both stations resolve to asof_date - 1 = 2026-04-17.
+    assert ("KLAX", "max", "2026-04-17") in legacy
+    assert ("KNYC", "max", "2026-04-17") in legacy
+
+    # Local (LST): KLAX shifts back a day; KNYC is unchanged.
+    assert ("KLAX", "max", "2026-04-16") in local
+    assert ("KLAX", "max", "2026-04-17") not in local
+    assert ("KNYC", "max", "2026-04-17") in local

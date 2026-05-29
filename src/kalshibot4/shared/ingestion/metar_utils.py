@@ -17,10 +17,11 @@ OMO 6HR MAX (preserved from KB3 — see `_parse_omo_from_raw`):
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from kalshibot4.shared.config.loaders import load_stations
+from kalshibot4.shared.util.dates import local_day
 
 __all__ = [
     "_get_lst_date",
@@ -59,16 +60,12 @@ def is_dst_active(station_icao: str, utc_time: datetime) -> bool:
 
 
 def _get_lst_date(utc_time: datetime, station_icao: str) -> date:
-    """UTC → local-standard-time date (DST-ignored), matching NWS CLI day rollover."""
-    tz_name = _get_station_timezone(station_icao) or "America/New_York"
-    tz = ZoneInfo(tz_name)
-    # January is guaranteed non-DST for US timezones — gives standard offset.
-    jan_time = datetime(utc_time.year, 1, 15, tzinfo=UTC)
-    std_offset = jan_time.astimezone(tz).utcoffset()
-    if std_offset is None:
-        return utc_time.date()
-    lst_time = utc_time + std_offset
-    return lst_time.date()
+    """UTC → local-standard-time date (DST-ignored), matching NWS CLI day rollover.
+
+    Thin wrapper over :func:`kalshibot4.shared.util.dates.local_day`, the single
+    source of truth for the LST settlement-day boundary.
+    """
+    return local_day(utc_time, station_icao)
 
 
 def _get_station_timezone(station_icao: str) -> str | None:

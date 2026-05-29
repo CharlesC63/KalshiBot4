@@ -14,11 +14,16 @@ Two evaluation-time transforms applied around
    tail probability or PDF is read for evaluation. Identical transform on
    YES and NO sides so probabilities still sum to 1.
 
-The wrapper is enabled by default (``TAIL_CAL_ENABLED=True``); set the env
-var ``TAIL_CAL_ENABLED=false`` (or any falsy pydantic value) for instant
-rollback. Setting ``TAIL_CAL_SHADOW=true`` disables the production effect
-but emits side-by-side logs so a 1-day shadow run can compare wrapped vs.
-unwrapped probabilities before flipping the gate.
+The wrapper defaults to DISABLED (``TAIL_CAL_ENABLED=False``). When enabled it
+further defaults to SHADOW (``TAIL_CAL_SHADOW=True``): both the Gaussian and
+tail-calibrated probabilities are computed and logged side by side, but the
+unchanged Gaussian value is returned -- so a 1-day shadow run can compare the
+two before flipping ``TAIL_CAL_SHADOW=false`` to take production effect. All
+of these gates honour env-var overrides for instant, restart-free changes.
+
+The integration point that actually calls these helpers lives in
+:func:`kalshibot4.shared.settlement.intelligence.compute_settlement_probability`
+(there is no longer a separate ``apply_tail_calibration`` wrapper).
 
 References
 ----------
@@ -93,10 +98,24 @@ def _resolve_bool(env_name: str, default: bool) -> bool:
 
 
 def resolve_config() -> TailCalConfig:
+    # Student-t variance is df/(df-2): undefined for df<=2 (df=1 is Cauchy, df=2
+    # is infinite). The integration layer variance-matches the t-scale to sigma,
+    # which is only well-defined for df>=3, and feeding df<=0 to scipy yields NaN
+    # probabilities that the downstream clamp would silently pin to 0.999. Clamp
+    # to the smallest valid df with a loud warning rather than degrade silently.
+    raw_df = int(os.environ.get("TAIL_CAL_DF", settings.TAIL_CAL_DF))
+    df = raw_df
+    if df < 3:
+        logger.warning(
+            "TAIL_CAL_DF={} is invalid (Student-t variance is undefined for df<=2); "
+            "clamping to df=3 so the variance-matched tail stays well-defined.",
+            raw_df,
+        )
+        df = 3
     return TailCalConfig(
         enabled=_resolve_bool("TAIL_CAL_ENABLED", settings.TAIL_CAL_ENABLED),
         shadow=_resolve_bool("TAIL_CAL_SHADOW", settings.TAIL_CAL_SHADOW),
-        df=int(os.environ.get("TAIL_CAL_DF", settings.TAIL_CAL_DF)),
+        df=df,
         inflation_cap=float(
             os.environ.get("TAIL_CAL_INFLATION_CAP", settings.TAIL_CAL_INFLATION_CAP),
         ),
@@ -143,7 +162,9 @@ def _load_isotonic_model(station: str, target: str) -> IsotonicTailModel | None:
     except Exception as exc:
         logger.warning(
             "isotonic_tail: S3 fetch failed for {}/{} ({}); falling back to k_classical",
-            station, target, exc,
+            station,
+            target,
+            exc,
         )
         _ISO_CACHE[key] = None
         return None
@@ -157,7 +178,10 @@ def _load_isotonic_model(station: str, target: str) -> IsotonicTailModel | None:
     if model is not None:
         logger.info(
             "isotonic_tail loaded {}/{}: training_n={} rmse={:.4f}",
-            station, target, model.training_n, model.rmse,
+            station,
+            target,
+            model.training_n,
+            model.rmse,
         )
     return model
 
@@ -253,13 +277,19 @@ def inflate_sigma(
     if cfg.isotonic:
         model = _load_isotonic_model(station, target)
         k_iso = apply_isotonic_correction(
-            model, _ISOTONIC_REPRESENTATIVE_Z, cap=cfg.isotonic_cap,
+            model,
+            _ISOTONIC_REPRESENTATIVE_Z,
+            cap=cfg.isotonic_cap,
         )
 
     k_final = min(cfg.isotonic_cap, max(k_classical, k_iso))
     logger.debug(
         "tail_cal_isotonic station={} target={} k_classical={:.3f} k_iso={:.3f} k_final={:.3f}",
-        station, target, k_classical, k_iso, k_final,
+        station,
+        target,
+        k_classical,
+        k_iso,
+        k_final,
     )
     if k_final == 1.0 or forecast.sigma_cal <= 0:
         return forecast, 1.0
@@ -270,10 +300,12 @@ def inflate_sigma(
 def t_prob_above(threshold: float, mu: float, sigma: float, df: int) -> float:
     """Student-t replacement for ``CalibratedForecast.prob_above``.
 
-    Uses the SAME location-scale convention as ``norm.cdf((x-μ)/σ)`` —
-    we are NOT renormalising σ to the t-distribution's variance, because
-    the diagnosis fits σ to the empirical residual std and we just want
-    fatter tails on the same scale.
+    Uses the SAME location-scale convention as ``norm.cdf((x-μ)/σ)``: this
+    helper does NOT renormalise σ to the t-distribution's variance. The
+    integration layer decides the variance policy — ``compute_settlement_-
+    probability`` passes a variance-matched scale (σ·sqrt((df-2)/df), via
+    ``intelligence._t_scale``) so the explicit, capped ``inflate_sigma`` factor
+    stays the sole widening channel and the t contributes only fatter tails.
     """
     if sigma <= 0:
         return 1.0 if mu > threshold else 0.0
@@ -289,7 +321,11 @@ def t_prob_below(threshold: float, mu: float, sigma: float, df: int) -> float:
 
 
 def t_prob_in_range(
-    low: float, high: float, mu: float, sigma: float, df: int,
+    low: float,
+    high: float,
+    mu: float,
+    sigma: float,
+    df: int,
 ) -> float:
     return t_prob_above(low, mu, sigma, df) - t_prob_above(high, mu, sigma, df)
 

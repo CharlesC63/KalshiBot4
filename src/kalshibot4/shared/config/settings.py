@@ -164,6 +164,36 @@ class Settings(BaseSettings):
     # SIGMA_FLOOR_ENABLED=false to restore the prior behaviour exactly.
     SIGMA_FLOOR_ENABLED: bool = True
     SIGMA_FLOOR_K: float = 1.0
+    # --- Day boundary (settlement correctness) ---
+    # Daily high/low is settled by Kalshi on the NWS CLI report, whose day
+    # boundary is the station's Local Standard Time (DST-ignored), NOT UTC.
+    # When True, ensemble daily-extremes and the post-close observation patch
+    # group by station-local (LST) day via
+    # ``kalshibot4.shared.util.dates.local_day``. Default OFF: the LST path
+    # changes traded probabilities AND training truth, so it is opt-in per the
+    # flag-gated / backward-compatible rule. Flip to True (ideally after a
+    # backfill/shadow comparison) to activate the settlement-correct boundary.
+    USE_STATION_LOCAL_DAY: bool = False
+    # --- Tail calibration (FIX-EMOS-7) ---
+    # Post-hoc transforms applied inside compute_settlement_probability to
+    # counter EMOS over-confidence: (1) a per-(station,target) sigma-inflation
+    # factor k_st in [1.0, TAIL_CAL_INFLATION_CAP] loaded from a JSON cache
+    # refreshed by a daily offline job (missing entries -> k_st=1.0, a no-op),
+    # and (2) a Student-t df=TAIL_CAL_DF tail replacing the Gaussian for the raw
+    # probability and the NWS-bias pdf term. The t-scale is variance-matched to
+    # sigma (rescaled by sqrt((df-2)/df)) so the ONLY widening is the explicit,
+    # capped k_st -- the t adds fatter tails, not a hidden ~29% center inflation.
+    # Defaults to DISABLED; when enabled it defaults to SHADOW (compute + log
+    # both surfaces, return the unchanged Gaussian) for a safe 1-day comparison
+    # before flipping TAIL_CAL_SHADOW=false to take production effect. All gates
+    # honour env-var overrides (see tail_calibration.resolve_config).
+    TAIL_CAL_ENABLED: bool = False
+    TAIL_CAL_SHADOW: bool = True
+    TAIL_CAL_DF: int = 5
+    TAIL_CAL_INFLATION_CAP: float = 2.0
+    TAIL_CAL_RESIDUAL_STATS_PATH: str = "data/tail_cal/residual_stats.json"
+    TAIL_CAL_ISOTONIC: bool = False
+    TAIL_CAL_ISOTONIC_CAP: float = 3.0
 
 
 settings = Settings()

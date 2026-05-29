@@ -405,6 +405,13 @@ class ISDProvider:
         swap in local-time day boundaries; we deliberately keep this simple
         because all downstream backtest consumers already treat the schema
         as UTC-dated.
+
+        TODO(local-day): this UTC grouping carries the same settlement-mismatch
+        bug that the live path fixed — Kalshi settles on the station-local (LST)
+        day. When the ``--tz`` flag lands, group by
+        ``kalshibot4.shared.util.dates.local_day`` instead. Intentionally left
+        UTC here: backfill is out of scope for that PR (HEAD-before-PUT
+        idempotency + a separate approved run are required first).
         """
         if hourly_df is None or hourly_df.empty:
             return pd.DataFrame(columns=OUTPUT_COLUMNS)
