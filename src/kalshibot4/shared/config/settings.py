@@ -153,5 +153,16 @@ class Settings(BaseSettings):
     # Purely observational — no-op when DRY_RUN=False.
     SHADOW_MODE: bool = False
 
+    # --- Day boundary (settlement correctness) ---
+    # Daily high/low is settled by Kalshi on the NWS CLI report, whose day
+    # boundary is the station's Local Standard Time (DST-ignored), NOT UTC.
+    # When True, ensemble daily-extremes and the post-close observation patch
+    # group by station-local (LST) day via
+    # ``kalshibot4.shared.util.dates.local_day``. Default OFF: the LST path
+    # changes traded probabilities AND training truth, so it is opt-in per the
+    # flag-gated / backward-compatible rule. Flip to True (ideally after a
+    # backfill/shadow comparison) to activate the settlement-correct boundary.
+    USE_STATION_LOCAL_DAY: bool = False
+
 
 settings = Settings()

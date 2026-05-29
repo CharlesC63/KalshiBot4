@@ -36,6 +36,7 @@ from loguru import logger
 
 from kalshibot4.shared.config import settings
 from kalshibot4.shared.ingestion.openmeteo_hosts import get_openmeteo_host
+from kalshibot4.shared.util.dates import station_std_utc_offset
 
 
 @dataclass
@@ -277,8 +278,13 @@ def fetch_ensemble(
     else:
         raw_df = pd.DataFrame(columns=["valid_time", "model", "member", "temp_2m_c"])
 
-    # Build daily max/min DataFrames from ensemble members
-    max_temps, min_temps = _build_daily_extremes(raw_df)
+    # Build daily max/min DataFrames from ensemble members. Day boundary is
+    # station-local (LST) when USE_STATION_LOCAL_DAY is set, else legacy UTC.
+    max_temps, min_temps = _build_daily_extremes(
+        raw_df,
+        station_icao,
+        use_local_day=settings.USE_STATION_LOCAL_DAY,
+    )
 
     logger.info(
         f"Ensemble fetch complete for {station_icao}: "
@@ -341,8 +347,22 @@ def _parse_ensemble_response(
     return pd.concat(frames, ignore_index=True)
 
 
-def _build_daily_extremes(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+def _build_daily_extremes(
+    raw_df: pd.DataFrame,
+    station_icao: str | None = None,
+    *,
+    use_local_day: bool = False,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Compute daily max and min temperatures per member from hourly data.
+
+    Args:
+        raw_df: Long-format hourly frame [valid_time, model, member, temp_2m_c].
+        station_icao: Station whose local-day boundary to group by. Required
+            when ``use_local_day`` is True.
+        use_local_day: When True, group by the station's local **standard-time**
+            (LST, DST-ignored) calendar day — the boundary Kalshi settles on
+            (see ``kalshibot4.shared.util.dates.local_day``). When False, fall
+            back to the legacy UTC calendar day.
 
     Returns:
         (max_temps, min_temps) DataFrames indexed by [valid_date, model]
@@ -353,7 +373,19 @@ def _build_daily_extremes(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFr
         return empty, empty
 
     df = raw_df.copy()
-    df["valid_date"] = pd.to_datetime(df["valid_time"]).dt.date
+    if use_local_day:
+        if not station_icao:
+            raise ValueError("station_icao is required when use_local_day=True")
+        # The LST offset is DST-ignored and constant per station, so a single
+        # vectorised shift reproduces local_day() for every row. The year is
+        # taken from the first timestamp; the US standard-time offset does not
+        # vary by year for any traded station.
+        times_utc = pd.to_datetime(df["valid_time"], utc=True)
+        offset = station_std_utc_offset(station_icao, int(times_utc.dt.year.iloc[0]))
+        df["valid_date"] = (times_utc + offset).dt.date
+    else:
+        # Legacy UTC-day grouping (preserved exactly for the flag-off path).
+        df["valid_date"] = pd.to_datetime(df["valid_time"]).dt.date
     df["temp_2m_f"] = _celsius_to_fahrenheit(df["temp_2m_c"])
 
     max_temps = (
