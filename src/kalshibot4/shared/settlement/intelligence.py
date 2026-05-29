@@ -19,8 +19,11 @@ whereas DST and bias are ADDITIVE adjustments on top of the ASOS estimate.
 from __future__ import annotations
 
 import logging
+import math
+import os
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -34,6 +37,9 @@ from .parsing import (
     MarketStructure,
     parse_kalshi_market_structure,
 )
+
+if TYPE_CHECKING:
+    from .tail_calibration import TailCalConfig
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +79,56 @@ STATION_BIAS_OVERRIDES: dict[tuple[str, str, int], float] = {
 }  # fmt: skip
 
 
+_TAIL_CAL_TRUTHY = {"1", "true", "yes", "on"}
+
+
+def _tail_cal_enabled() -> bool:
+    """Cheap enabled-check that avoids importing the tail-cal module (and its
+    scikit-learn dependency) on the default, disabled path. Env var wins over
+    the pydantic setting, matching ``tail_calibration.resolve_config``."""
+    raw = os.environ.get("TAIL_CAL_ENABLED")
+    if raw is not None:
+        return raw.strip().lower() in _TAIL_CAL_TRUTHY
+    try:
+        from kalshibot4.shared.config.settings import settings
+
+        return bool(settings.TAIL_CAL_ENABLED)
+    except Exception:
+        return False
+
+
+def _resolve_tail_cal_config() -> TailCalConfig | None:
+    """Full tail-cal config when enabled, else ``None``. Fails open to ``None``
+    (Gaussian) on any error so a misconfigured wrapper never blocks trading."""
+    if not _tail_cal_enabled():
+        return None
+    try:
+        from .tail_calibration import resolve_config
+
+        return resolve_config()
+    except Exception:
+        logger.exception("TAIL_CAL config resolution failed; using Gaussian")
+        return None
+
+
+def _t_scale(sigma: float, df: int) -> float:
+    """Variance-matched Student-t scale for a target standard deviation ``sigma``.
+
+    A Student-t with ``df`` d.o.f. has variance ``df/(df-2)``, so passing
+    ``scale=sigma`` straight into the t-CDF would inflate the predictive
+    standard deviation by ``sqrt(df/(df-2))`` (~29% at df=5) -- a hidden,
+    uncapped widening stacked on top of the explicit ``inflate_sigma`` factor.
+    Rescaling by ``sqrt((df-2)/df)`` gives the t the SAME std as ``sigma`` so it
+    contributes ONLY fatter tails. The ``df<=2`` branch is a defensive numeric
+    guard only: ``df<3`` is rejected upstream in ``resolve_config`` (clamped to
+    3), and there the t variance is infinite/undefined so returning ``sigma``
+    unchanged does NOT preserve the variance match -- it must never be reached
+    on the live path."""
+    if df > 2:
+        return sigma * math.sqrt((df - 2) / df)
+    return sigma
+
+
 def compute_settlement_probability(
     calibrated_forecast: CalibratedForecast,
     ticker: str,
@@ -82,29 +138,151 @@ def compute_settlement_probability(
     mc_n: int = DEFAULT_MC_N,
     rng_seed: int = DEFAULT_RNG_SEED,
 ) -> SettlementProbability:
-    """Main entry point: forecast + market → P(YES) with adjustment breakdown."""
+    """Main entry point: forecast + market → P(YES) with adjustment breakdown.
+
+    Defaults to the calibrated-Gaussian pipeline. When tail calibration is
+    enabled (``TAIL_CAL_ENABLED``; see
+    :mod:`kalshibot4.shared.settlement.tail_calibration`) the forecast sigma is
+    inflated per (station, target) and the raw probability + NWS-bias pdf term
+    are evaluated under a variance-matched Student-t to counter EMOS over-
+    confidence. In the default SHADOW sub-mode both surfaces are computed and
+    logged side by side, but the unchanged Gaussian value is still returned.
+    """
     structure = parse_kalshi_market_structure(ticker, title)
     if not structure.station_icao:
         structure.station_icao = station
 
-    threshold_f = structure.threshold_f
     is_max = structure.market_type == "high_temp"
     target = "max" if is_max else "min"
 
-    p_raw = _raw_probability(calibrated_forecast, structure)
+    config = _resolve_tail_cal_config()
+    if config is None:
+        return _settlement_core(
+            calibrated_forecast,
+            structure,
+            station,
+            target_date,
+            is_max,
+            mc_n,
+            rng_seed,
+            tail_df=None,
+        )
+
+    try:
+        from .tail_calibration import inflate_sigma
+
+        tail_forecast, k_applied = inflate_sigma(
+            calibrated_forecast,
+            station,
+            target,
+            config,
+        )
+        tail_result = _settlement_core(
+            tail_forecast,
+            structure,
+            station,
+            target_date,
+            is_max,
+            mc_n,
+            rng_seed,
+            tail_df=config.df,
+        )
+    except Exception:
+        logger.exception(
+            "TAIL_CAL evaluation failed for %s; falling back to Gaussian",
+            ticker,
+        )
+        return _settlement_core(
+            calibrated_forecast,
+            structure,
+            station,
+            target_date,
+            is_max,
+            mc_n,
+            rng_seed,
+            tail_df=None,
+        )
+
+    if config.shadow:
+        gaussian_result = _settlement_core(
+            calibrated_forecast,
+            structure,
+            station,
+            target_date,
+            is_max,
+            mc_n,
+            rng_seed,
+            tail_df=None,
+        )
+        logger.info(
+            "TAIL_CAL shadow %s/%s @%s: p_yes gaussian=%.4f tail=%.4f | "
+            "p_yes_raw %.4f->%.4f sigma %.3f->%.3f k=%.3f df=%d",
+            station,
+            target,
+            target_date.isoformat(),
+            gaussian_result.p_yes,
+            tail_result.p_yes,
+            gaussian_result.p_yes_raw,
+            tail_result.p_yes_raw,
+            calibrated_forecast.sigma_cal,
+            tail_forecast.sigma_cal,
+            k_applied,
+            config.df,
+        )
+        return gaussian_result
+
+    logger.info(
+        "TAIL_CAL applied %s/%s @%s: p_yes=%.4f p_yes_raw=%.4f sigma %.3f->%.3f k=%.3f df=%d",
+        station,
+        target,
+        target_date.isoformat(),
+        tail_result.p_yes,
+        tail_result.p_yes_raw,
+        calibrated_forecast.sigma_cal,
+        tail_forecast.sigma_cal,
+        k_applied,
+        config.df,
+    )
+    return tail_result
+
+
+def _settlement_core(
+    forecast: CalibratedForecast,
+    structure: MarketStructure,
+    station: str,
+    target_date: date,
+    is_max: bool,
+    mc_n: int,
+    rng_seed: int,
+    *,
+    tail_df: int | None,
+) -> SettlementProbability:
+    """Assemble a :class:`SettlementProbability` from a single forecast.
+
+    ``tail_df=None`` keeps the calibrated Gaussian for the raw probability and
+    the NWS-bias pdf term (byte-for-byte the historical behaviour). An int
+    routes both through a variance-matched Student-t with that many d.o.f. The
+    ASOS Monte-Carlo step ALWAYS stays Gaussian -- it models integer-°F
+    reporting rounding, not residual fat tails -- but reads ``forecast`` as
+    given, so any sigma-inflation already applied still widens it.
+    """
+    threshold_f = structure.threshold_f
+    target = "max" if is_max else "min"
+
+    p_raw = _raw_probability(forecast, structure, tail_df=tail_df)
 
     if structure.comparison == ComparisonType.RANGE and structure.threshold_upper_f is not None:
         p_rounded = apply_asos_range_correction(
             threshold_f,
             structure.threshold_upper_f,
-            calibrated_forecast,
+            forecast,
             mc_n,
             rng_seed,
         )
     elif structure.comparison == ComparisonType.BELOW:
         p_rounded = 1.0 - apply_asos_rounding_correction(
             threshold_f,
-            calibrated_forecast,
+            forecast,
             mc_n,
             rng_seed,
             strict_inequality=True,
@@ -112,7 +290,7 @@ def compute_settlement_probability(
     else:
         p_rounded = apply_asos_rounding_correction(
             threshold_f,
-            calibrated_forecast,
+            forecast,
             mc_n,
             rng_seed,
         )
@@ -125,17 +303,27 @@ def compute_settlement_probability(
     )
 
     bias_correction = get_nws_bias_correction(station, target, target_date.month)
-    sigma = calibrated_forecast.sigma_cal
+    sigma = forecast.sigma_cal
     if sigma > 0:
-        pdf_at_threshold = float(
-            norm.pdf(threshold_f, loc=calibrated_forecast.mu_cal, scale=sigma),
-        )
+        if tail_df is None:
+            pdf_at_threshold = float(
+                norm.pdf(threshold_f, loc=forecast.mu_cal, scale=sigma),
+            )
+        else:
+            from .tail_calibration import t_pdf
+
+            pdf_at_threshold = t_pdf(
+                threshold_f,
+                forecast.mu_cal,
+                _t_scale(sigma, tail_df),
+                tail_df,
+            )
         bias_adj = -bias_correction * pdf_at_threshold
     else:
         bias_adj = 0.0
 
     p_yes = max(0.001, min(0.999, p_rounded + dst_adj + bias_adj))
-    expected_settlement = calibrated_forecast.mu_cal + bias_correction
+    expected_settlement = forecast.mu_cal + bias_correction
 
     return SettlementProbability(
         p_yes=p_yes,
@@ -152,13 +340,26 @@ def compute_settlement_probability(
 def _raw_probability(
     forecast: CalibratedForecast,
     structure: MarketStructure,
+    tail_df: int | None = None,
 ) -> float:
+    if tail_df is None:
+        if structure.comparison == ComparisonType.ABOVE:
+            return forecast.prob_above(structure.threshold_f)
+        if structure.comparison == ComparisonType.BELOW:
+            return forecast.prob_below(structure.threshold_f)
+        upper = structure.threshold_upper_f or structure.threshold_f + 10
+        return forecast.prob_in_range(structure.threshold_f, upper)
+
+    from .tail_calibration import t_prob_above, t_prob_below, t_prob_in_range
+
+    mu = forecast.mu_cal
+    sigma_t = _t_scale(forecast.sigma_cal, tail_df)
     if structure.comparison == ComparisonType.ABOVE:
-        return forecast.prob_above(structure.threshold_f)
+        return t_prob_above(structure.threshold_f, mu, sigma_t, tail_df)
     if structure.comparison == ComparisonType.BELOW:
-        return forecast.prob_below(structure.threshold_f)
+        return t_prob_below(structure.threshold_f, mu, sigma_t, tail_df)
     upper = structure.threshold_upper_f or structure.threshold_f + 10
-    return forecast.prob_in_range(structure.threshold_f, upper)
+    return t_prob_in_range(structure.threshold_f, upper, mu, sigma_t, tail_df)
 
 
 def apply_asos_rounding_correction(
