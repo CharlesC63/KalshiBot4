@@ -555,7 +555,7 @@ def _emit_promotion_metrics(promotion, now=None):
     kalshibot4 package is not importable, since the audit handler is standalone).
     Best-effort: a metric-emit failure must never break the audit.
     """
-    ts = now or dt.datetime.now(dt.timezone.utc)
+    ts = now or dt.datetime.now(dt.UTC)
     promotion = promotion or {}
     ran = 0.0 if ("error" in promotion or not promotion) else 1.0
     promoted = float(promotion.get("promoted", 0) or 0)
@@ -566,7 +566,7 @@ def _emit_promotion_metrics(promotion, now=None):
     try:
         _cw.put_metric_data(Namespace=METRIC_NAMESPACE, MetricData=payload)
         LOG.info("EMOS_PROMOTION metrics: ran=%.0f promoted=%.0f", ran, promoted)
-    except Exception as e:  # noqa: BLE001 -- never block the audit on telemetry
+    except Exception as e:  # never block the audit on telemetry
         LOG.warning("EMOS promotion metric emit failed: %s", e)
 
 
