@@ -701,10 +701,35 @@ async def _decide_and_execute_inner(
     return record
 
 
+# Observability-alarms (P0.7): "gating" rejections are the two reasons that
+# mean a market we WANTED to price could not be priced because its forecast was
+# absent or its calibration was untrustworthy. A spike means a forecast blackout
+# or a calibration outage — exactly the silent failure P0.7 targets. The trading
+# ops-metrics flush (main.py) drains this and mirrors it to
+# KB4/Trading:GatingRejectCount, which the kb4-no-forecast-rate alarm watches.
+#
+# This counter is mutated only from the event-loop thread (``_reject`` is sync
+# and called within the decision coroutines with no intervening await), so a
+# plain int is safe — no lock needed.
+_GATING_REJECT_REASONS = frozenset({"no_forecast", "uncalibrated_market"})
+_gating_reject_count = 0
+
+
+def drain_gating_reject_count() -> int:
+    """Return gating rejects since the last call, then reset (per-interval delta)."""
+    global _gating_reject_count
+    n = _gating_reject_count
+    _gating_reject_count = 0
+    return n
+
+
 def _reject(ticker: str, reason: str, detail: str) -> None:
     """Log a rejection + bump the order counter. Returns None implicitly."""
     logger.info("WHY reject {} [{}] {}", ticker, reason, detail)
     metrics.TRADING_ORDERS_TOTAL.labels(side="na", outcome=f"rejected_{reason}").inc()
+    if reason in _GATING_REJECT_REASONS:
+        global _gating_reject_count
+        _gating_reject_count += 1
 
 
 def _side_label(side: str, action: str) -> str:

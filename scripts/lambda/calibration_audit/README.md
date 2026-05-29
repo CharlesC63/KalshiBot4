@@ -71,7 +71,8 @@ existing `kb4-calibration-audit-policy` inline policy.
 `kb4-emos-coef-bound-pegged-persistent`: triggers if
 `StationCoefBoundPeggedAny > 0.5` on ≥ 2 of the last 3 nightly
 evaluations (period 86400s, 2 of 3 datapoints, threshold 0.5,
-`treatMissingData=notBreaching`). Action: SNS
+`treatMissingData=breaching` — P0.7: a missing nightly emit means the
+audit Lambda failed and must page, not be ignored). Action: SNS
 `arn:aws:sns:us-east-1:569016464204:kb4-alerts`. Created via
 `aws cloudwatch put-metric-alarm` — see
 [`alarm.json`](./alarm.json).

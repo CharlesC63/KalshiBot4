@@ -61,6 +61,17 @@ INGESTION_STALE_SECONDS = Gauge(
     "Age of the freshest forecast written to Redis per station/target.",
     ["station", "target"],
 )
+# Observability-alarms (P0.7): EMOS v1 / identity-passthrough fallback in the
+# ingestion predict step. Incremented whenever ``emos_predict`` cannot use v2
+# params and drops to the legacy v1 path (which itself may be an identity
+# a=0,b=1,c=1,d=1 passthrough). A rising rate means v2 calibration is missing
+# or unreadable for live stations — the signal behind the ``kb4-v1-fallback-rate``
+# CloudWatch alarm. Mirrors the ``EMOS_STAGE_FALLBACK_TOTAL`` pattern below.
+EMOS_V1_FALLBACK_TOTAL = Counter(
+    "kb4_emos_v1_fallback_total",
+    "EMOS predict fell back to the v1 path (no usable v2 params) per station/target.",
+    ["station", "target"],
+)
 
 # ---- Agent 2: Trading ----
 

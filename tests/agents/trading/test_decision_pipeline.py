@@ -468,6 +468,20 @@ def _reject_counter(station: str, target: str) -> float:
     return float(val or 0.0)
 
 
+def test_gating_reject_counter_counts_only_gating_reasons() -> None:
+    """P0.7: `_reject` accumulates no_forecast + uncalibrated_market for the
+    KB4/Trading:GatingRejectCount metric; other reasons do not, and `drain_*`
+    returns the per-interval delta then resets."""
+    decision_pipeline.drain_gating_reject_count()  # reset any prior state
+    decision_pipeline._reject("T1", "no_forecast", "x")
+    decision_pipeline._reject("T2", "uncalibrated_market", "x")
+    decision_pipeline._reject("T3", "zero_edge", "x")  # NOT a gating reject
+    decision_pipeline._reject("T4", "empty_orderbook", "x")  # NOT a gating reject
+    assert decision_pipeline.drain_gating_reject_count() == 2
+    # Drain reset the counter.
+    assert decision_pipeline.drain_gating_reject_count() == 0
+
+
 def test_is_uncalibrated_market_predicate() -> None:
     # Identity passthrough (a=0,b=1,c=1,d=1 defaults) is uncalibrated even with a
     # large training_n.

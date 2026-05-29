@@ -28,7 +28,9 @@ from datetime import UTC, datetime, time, timedelta
 
 from loguru import logger
 
+from kalshibot4.shared.aws.cloudwatch import CloudWatchClient
 from kalshibot4.shared.config import settings
+from kalshibot4.shared.metrics import ops_cloudwatch as ops
 from kalshibot4.shared.metrics.prometheus import (
     AGENT_TASK_DURATION_SECONDS,
     heartbeat,
@@ -167,6 +169,49 @@ async def post_close_loop(stop_event: asyncio.Event) -> None:
     logger.info("Ingestion post_close_loop stopped")
 
 
+async def ops_metrics_loop(stop_event: asyncio.Event) -> None:
+    """Observability-alarms (P0.7): periodic ingestion freshness -> CloudWatch.
+
+    Every ``CLOUDWATCH_OPS_FLUSH_SEC`` (default 60s) this loop mirrors the
+    forecast-freshness age + EMOS v1-fallback count into ``KB4/Ingestion`` so the
+    SNS-backed ``kb4-forecast-freshness`` and ``kb4-v1-fallback-rate`` alarms can
+    fire. The 60s cadence (vs the 5-min ingestion cycle) lets a forecast blackout
+    surface quickly. If the process or loop dies, datapoints stop and the
+    breaching alarms page.
+
+    Gated by ``CLOUDWATCH_OPS_METRICS_ENABLED`` (default True). Best-effort: the
+    CloudWatchClient swallows boto3 errors so this never crashes ingestion.
+    """
+    if not settings.CLOUDWATCH_OPS_METRICS_ENABLED:
+        logger.info("ops_metrics: disabled (CLOUDWATCH_OPS_METRICS_ENABLED=false)")
+        return
+    interval = max(5, int(settings.CLOUDWATCH_OPS_FLUSH_SEC))
+    try:
+        cw = CloudWatchClient.from_settings(namespace=ops.NS_INGESTION)
+    except Exception as exc:
+        # Never let client init crash ingestion (_run gathers this task without
+        # return_exceptions) — degrade to no ops metrics; the breaching
+        # forecast-freshness alarm then pages on the missing datapoints.
+        logger.warning(f"ops_metrics: CloudWatch client init failed, disabling: {exc}")
+        return
+    logger.info(f"ops_metrics: loop started (interval={interval}s, namespace={ops.NS_INGESTION})")
+    while not stop_event.is_set():
+        try:
+            ops.emit_ingestion_ops(
+                cw,
+                forecast_age_seconds=emos_predict.forecast_freshness_age_seconds(),
+                v1_fallback_count=emos_predict.drain_v1_fallback_count(),
+            )
+        except Exception as exc:
+            logger.warning(f"ops_metrics: iteration failed: {exc}")
+            record_error(agent="ingestion", source="ops_metrics")
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval)
+            return
+        except TimeoutError:
+            continue
+
+
 def _install_signal_handlers(stop_event: asyncio.Event) -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -186,7 +231,10 @@ async def _run() -> None:
     post_task = asyncio.create_task(
         post_close_loop(stop_event), name="ingestion.post_close_loop"
     )
-    await asyncio.gather(main_task, post_task)
+    ops_task = asyncio.create_task(
+        ops_metrics_loop(stop_event), name="ingestion.ops_metrics_loop"
+    )
+    await asyncio.gather(main_task, post_task, ops_task)
 
 
 def run() -> None:

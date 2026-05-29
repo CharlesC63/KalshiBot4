@@ -59,6 +59,34 @@ def update_weekly_pnl(rc: RedisClient, delta_cents: int) -> int:
     return rc.incr_int(K.WEEKLY_PNL_KEY, delta_cents)
 
 
+# Mirrors ``reconcile.EQUITY_KEY`` ("equity_cents"), the total-equity high-water
+# value the hourly reconcile loop writes. Duplicated as a literal (rather than
+# imported) to avoid a reconcile <-> risk_state_redis import cycle.
+_EQUITY_KEY = "equity_cents"
+
+
+def read_drawdown_snapshot(rc: RedisClient) -> tuple[int, int, float]:
+    """Read ``(daily_pnl_cents, equity_cents, equity_drawdown_pct)`` for ops metrics.
+
+    Equity and peak-equity are maintained by the hourly reconcile loop
+    (``reconcile.py`` / ``shared.risk.equity.update_peak_equity``); drawdown is
+    derived as ``(peak - equity) / peak * 100``, clamped to ``[0, 100]``.
+
+    Best-effort: on any Redis read failure returns ``(0, 0, 0.0)`` so the trading
+    ops-metrics flush still emits a (safe, non-paging) datapoint rather than
+    going silent — process liveness is covered separately by the heartbeat.
+    """
+    try:
+        daily_pnl = int(rc.get_int(K.DAILY_PNL_KEY, default=0) or 0)
+        equity = int(rc.get_int(_EQUITY_KEY, default=0) or 0)
+        peak = int(rc.get_int(K.PEAK_EQUITY_KEY, default=0) or 0)
+    except Exception as exc:
+        logger.warning("read_drawdown_snapshot failed: {}", exc)
+        return 0, 0, 0.0
+    drawdown_pct = (peak - equity) / peak * 100.0 if peak > 0 and equity < peak else 0.0
+    return daily_pnl, equity, max(0.0, min(100.0, drawdown_pct))
+
+
 def bump_bracket(rc: RedisClient, city: str, date: str) -> int:
     """Increment the per-city-per-date bracket count. Returns new count."""
     return rc.incr_city_bracket(city, date)

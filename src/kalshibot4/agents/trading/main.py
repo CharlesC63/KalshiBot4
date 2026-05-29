@@ -24,6 +24,7 @@ from loguru import logger
 
 from kalshibot4.agents.trading import (
     alpha_health,
+    decision_pipeline,
     discovery_sync,
     position_sync,
     reconcile,
@@ -35,9 +36,11 @@ from kalshibot4.agents.trading import risk_state_redis as rsr
 from kalshibot4.agents.trading.decision_pipeline import build_default_context
 from kalshibot4.agents.trading.exit_manager import ExitManager
 from kalshibot4.agents.trading.ws_handler import WSHandler
+from kalshibot4.shared.aws.cloudwatch import CloudWatchClient
 from kalshibot4.shared.config import settings
 from kalshibot4.shared.kalshi import client as kalshi_client
 from kalshibot4.shared.kalshi.ws import KalshiWSClient
+from kalshibot4.shared.metrics import ops_cloudwatch as ops
 from kalshibot4.shared.metrics import prometheus as metrics
 from kalshibot4.shared.redis.client import RedisClient
 from kalshibot4.shared.s3.client import S3Client
@@ -208,6 +211,15 @@ async def main() -> None:
         _run_alpha_watchdog(), name="alpha_watchdog"
     )
 
+    # Observability-alarms (P0.7): mirror trading liveness / risk signals into
+    # CloudWatch so the SNS-backed alarms (kb4-trading-heartbeat,
+    # kb4-no-forecast-rate, kb4-daily-pnl-drawdown) can page. The Prometheus
+    # stack alone pages nobody — this loop is what makes the stalled-trader
+    # failure visible.
+    ops_metrics_task = asyncio.create_task(
+        _ops_metrics_loop(rc, stop_event=stop_event), name="ops_metrics"
+    )
+
     logger.info("trading: event loop running")
 
     await stop_event.wait()
@@ -235,6 +247,7 @@ async def main() -> None:
         discovery_sync_task,
         alpha_watchdog_task,
         stale_resting_orders_task,
+        ops_metrics_task,
     ):
         task.cancel()
     with suppress(asyncio.CancelledError, Exception):
@@ -250,6 +263,7 @@ async def main() -> None:
             discovery_sync_task,
             alpha_watchdog_task,
             stale_resting_orders_task,
+            ops_metrics_task,
             return_exceptions=True,
         )
 
@@ -406,6 +420,62 @@ async def _stale_resting_orders_loop(
         except TimeoutError:
             continue
 
+
+
+async def _ops_metrics_loop(
+    rc: RedisClient,
+    stop_event: asyncio.Event,
+    interval_seconds: int | None = None,
+) -> None:
+    """Observability-alarms (P0.7): periodic trading liveness/risk -> CloudWatch.
+
+    Every ``CLOUDWATCH_OPS_FLUSH_SEC`` (default 60s) this loop:
+      * bumps the Prometheus ``trading`` heartbeat (for Grafana), and
+      * mirrors heartbeat + daily PnL + equity drawdown + gating-reject count
+        into ``KB4/Trading`` so the SNS-backed alarms can fire.
+
+    The hot path stays Prometheus-only; this is the single place the trading
+    agent touches CloudWatch. If the process or this loop dies, the datapoints
+    stop and the breaching alarms page — which is the entire point. Emission is
+    best-effort (the CloudWatchClient swallows boto3 errors), so a CloudWatch or
+    IAM problem can never crash trading.
+
+    Gated by ``CLOUDWATCH_OPS_METRICS_ENABLED`` (default True); when off the loop
+    exits immediately and behaviour reverts to Prometheus-only.
+    """
+    if not settings.CLOUDWATCH_OPS_METRICS_ENABLED:
+        logger.info("ops_metrics: disabled (CLOUDWATCH_OPS_METRICS_ENABLED=false)")
+        return
+    interval = interval_seconds or max(5, int(settings.CLOUDWATCH_OPS_FLUSH_SEC))
+    try:
+        cw = CloudWatchClient.from_settings(namespace=ops.NS_TRADING)
+    except Exception as exc:
+        # Never let client init crash the agent — degrade to no ops metrics
+        # (the breaching alarms then page on the missing heartbeat).
+        logger.warning("ops_metrics: CloudWatch client init failed, disabling: {}", exc)
+        return
+    logger.info("ops_metrics: loop started (interval={}s, namespace={})", interval, ops.NS_TRADING)
+    while not stop_event.is_set():
+        try:
+            metrics.heartbeat("trading")  # Prometheus liveness (P0.7: in the loop)
+            daily_pnl, _equity, drawdown_pct = await asyncio.to_thread(
+                rsr.read_drawdown_snapshot, rc
+            )
+            rejects = decision_pipeline.drain_gating_reject_count()
+            ops.emit_trading_ops(
+                cw,
+                daily_pnl_cents=daily_pnl,
+                equity_drawdown_pct=drawdown_pct,
+                gating_reject_count=rejects,
+            )
+        except Exception as exc:
+            logger.warning("ops_metrics: iteration failed: {}", exc)
+            metrics.record_error("trading", "ops_metrics")
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval)
+            return
+        except TimeoutError:
+            continue
 
 
 def _install_signal_handlers(stop_event: asyncio.Event) -> None:

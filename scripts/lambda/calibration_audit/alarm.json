@@ -12,5 +12,5 @@
   "DatapointsToAlarm": 2,
   "Threshold": 0.5,
   "ComparisonOperator": "GreaterThanThreshold",
-  "TreatMissingData": "notBreaching"
+  "TreatMissingData": "breaching"
 }
