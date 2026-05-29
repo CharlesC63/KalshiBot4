@@ -210,5 +210,19 @@ class Settings(BaseSettings):
     READINESS_GATE_ENABLED: bool = True
     READINESS_MIN_TRAINING_N: int = 120
 
+    # --- EMOS promotion gate (candidate -> verify -> promote) ---
+    # Agent 3 (emos_refit) previously wrote canonical EMOS params directly, so a
+    # failed recalibration could silently replace a good fit (the loss-day
+    # incident). When this gate is enabled, emos_refit instead writes a CANDIDATE
+    # (Redis emos_params_candidate:{station}:{target} + a timestamped S3
+    # emos_params_candidate/<ts>/ blob), and the calibration-audit Lambda promotes
+    # a candidate to canonical ONLY when its out-of-sample CRPS beats BOTH the
+    # current canonical params AND the naive climatology baseline. Canonical is
+    # never overwritten without passing (except via the operator force-promote
+    # override). Set PROMOTION_GATE_ENABLED=false to restore the prior behaviour
+    # exactly: emos_refit writes canonical directly and the promotion step is a
+    # no-op.
+    PROMOTION_GATE_ENABLED: bool = True
+
 
 settings = Settings()

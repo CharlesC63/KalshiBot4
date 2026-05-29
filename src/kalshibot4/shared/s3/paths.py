@@ -18,6 +18,11 @@ Layout (from the 5-agent plan):
 from __future__ import annotations
 
 EMOS_PARAMS_PREFIX = "emos_params/"
+# Timestamped candidate params (pre-promotion). Each refit run writes under
+# emos_params_candidate/<timestamp>/ so the history is retained for audit and
+# operator force-recovery; the calibration-audit Lambda promotes a candidate to
+# the canonical emos_params/ key only after it passes out-of-sample CRPS gates.
+EMOS_PARAMS_CANDIDATE_PREFIX = "emos_params_candidate/"
 EMOS_PARAMS_V2_PREFIX = "emos_params_v2/"
 ALPHA_STORE_PREFIX = "alpha_store/"
 REPORTS_PREFIX = "reports/"
@@ -31,6 +36,22 @@ ALPHA_WEIGHTS_KEY = f"{ALPHA_STORE_PREFIX}weights.json"
 
 def emos_params(station: str, target: str) -> str:
     return f"{EMOS_PARAMS_PREFIX}{station}/{target}.json"
+
+
+def emos_params_candidate(timestamp: str, station: str, target: str) -> str:
+    """Timestamped candidate key, mirroring ``emos_params`` under a per-run prefix.
+
+    Layout: ``emos_params_candidate/{timestamp}/{station}/{target}.json``.
+    ``timestamp`` is a sortable, filename-safe UTC tag (e.g. ``20260529T120000Z``)
+    so the audit Lambda can pick the latest run and operators can force-promote a
+    specific historical run by its timestamp.
+    """
+    return f"{EMOS_PARAMS_CANDIDATE_PREFIX}{timestamp}/{station}/{target}.json"
+
+
+def emos_params_candidate_prefix(timestamp: str) -> str:
+    """Prefix enumerating every (station, target) candidate written in one run."""
+    return f"{EMOS_PARAMS_CANDIDATE_PREFIX}{timestamp}/"
 
 
 def emos_params_v2(station: str, target: str) -> str:
