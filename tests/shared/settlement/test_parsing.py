@@ -20,8 +20,9 @@ def test_parse_threshold_ticker_above() -> None:
     assert s.comparison == ComparisonType.ABOVE
     assert s.station_icao == "KNYC"
     assert s.market_type == "high_temp"
-    # strptime("26APR16", "%d%b%y") → day 26, April, year 2016
-    assert s.target_date == date(2016, 4, 26)
+    # Kalshi ticker dates are YYMMMDD (see parsing.py): "26APR16" → year 2026,
+    # April, day 16 → 2026-04-16 (NOT DDMMMYY / 2016-04-26).
+    assert s.target_date == date(2026, 4, 16)
     assert s.threshold_upper_f is None
 
 

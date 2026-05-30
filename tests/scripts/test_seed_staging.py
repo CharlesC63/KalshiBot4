@@ -34,7 +34,7 @@ def test_seed_signal_ids_match_registry() -> None:
 
 def test_default_alpha_weights_sum_to_one() -> None:
     weights = seed_staging._default_alpha_weights()
-    assert len(weights) == 8
+    assert len(weights) == 11
     total = sum(w.weight for w in weights.values())
     assert total == pytest.approx(1.0, abs=1e-3)
     for rec in weights.values():

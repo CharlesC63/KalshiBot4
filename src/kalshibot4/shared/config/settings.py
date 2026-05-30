@@ -224,6 +224,21 @@ class Settings(BaseSettings):
     # no-op.
     PROMOTION_GATE_ENABLED: bool = True
 
+    # --- Alpha edge blend: IC weighting semantics ---
+    # `AlphaRegistry.compute_combined_edge` weights each active signal by
+    # `signal.weight * IC_multiplier`. The pre-audit ("legacy") semantics treated
+    # an UNMEASURED signal (no IC written to `alpha_weights:*`) as IC=0 -> weight 0,
+    # applied a |ic|>=0.03 measurement floor, and SIGN-PRESERVED negative IC so an
+    # inverse predictor faded the blend. The 2026 edge-blend audit found this made
+    # the live blend effectively EMOS-only (every other signal sat unmeasured at
+    # weight 0) while negative-IC signals actively pulled against it. The corrected
+    # (V2) semantics treat IC as a NON-NEGATIVE confidence multiplier: unmeasured ->
+    # 1.0 (contribute at registered weight), measured -> scale by IC, negative ->
+    # CLAMPED to 0 (muted, not sign-flipped). Defaults to True (corrected). Set
+    # ALPHA_IC_SEMANTICS_V2=false to restore the prior behaviour exactly, live and
+    # without a redeploy.
+    ALPHA_IC_SEMANTICS_V2: bool = True
+
     # --- Operational metrics -> CloudWatch (observability alarms, P0.7) ---
     # KB4 agents emit Prometheus metrics to a Grafana stack that pages nobody.
     # The paging channel is CloudWatch alarms -> SNS kb4-alerts. When enabled,

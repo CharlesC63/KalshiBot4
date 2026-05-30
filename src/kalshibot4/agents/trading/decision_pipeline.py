@@ -429,10 +429,11 @@ async def _decide_and_execute_inner(
     # Track D (2026-05-01): 60-70c band-specific Kelly dampener.
     # Bucket 60-70c is calibrated correctly (74.4% pred / 75.8% actual) but
     # lost -$1,798 (-28.3% ROI) on fees + adverse selection — sizing problem.
-    # Multiply final size by 0.70 in this band only.
-    if 0.60 <= market_price_yes < 0.70:
+    # Multiply final size by 0.70 in this band only (see `_band_kelly_mult`).
+    band_mult = _band_kelly_mult(market_price_yes)
+    if band_mult != 1.0:
         prev_kf = kelly_fraction
-        kelly_fraction = kelly_fraction * 0.70
+        kelly_fraction = kelly_fraction * band_mult
         logger.info(
             "size_dampener_60_70_applied ticker={} mid_prob={:.4f} "
             "kelly={:.4f}->{:.4f} (x0.70)",
@@ -737,6 +738,21 @@ def _side_label(side: str, action: str) -> str:
     if action == "buy":
         return "buy_yes" if side == "YES" else "buy_no"
     return "sell_yes" if side == "YES" else "sell_no"
+
+
+def _band_kelly_mult(market_price_yes: float) -> float:
+    """Track-D (2026-05-01) band-specific Kelly dampener multiplier.
+
+    The 60-70c mid-price band is calibrated correctly but historically lost money
+    on fees + adverse selection (a sizing problem, not an edge problem), so size
+    is shrunk to 0.70x there; every other band passes through at 1.0. Pure helper
+    extracted from the inline call site in `_decide_and_execute_inner` — the
+    returned multiplier is exactly what the inline expression already applied, so
+    behaviour is unchanged.
+    """
+    if 0.60 <= market_price_yes < 0.70:
+        return 0.70
+    return 1.0
 
 
 def _resolved_max_edge_abs() -> float:
