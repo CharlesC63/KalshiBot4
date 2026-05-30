@@ -34,6 +34,16 @@ from kalshibot4.shared.redis.client import RedisClient
 from kalshibot4.shared.s3 import paths as P
 from kalshibot4.shared.s3.client import S3Client
 
+# This whole module exercises the Track-H v2-default refit flow. The v2 dispatcher
+# (EMOS_REFIT_TIER) was reverted out of src under the v1-only decision; the autouse
+# fixture below pins that now-missing flag, so every test here fails at setup. Parked
+# (not deleted) pending Phase-2 rebuild.
+# strict=False so these auto-flag (xpass) the moment the v2 path is restored. See #133.
+pytestmark = pytest.mark.xfail(
+    reason="v2 refit dispatcher (EMOS_REFIT_TIER) shelved pending Phase-2 — see #133",
+    strict=False,
+)
+
 BUCKET = "kb4-v2-lambda-test"
 
 

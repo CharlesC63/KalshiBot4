@@ -12,13 +12,20 @@ import pytest
 from kalshibot4.agents.emos_refit import main as handler_mod
 from kalshibot4.agents.emos_refit.fit import (
     MIN_TRAINING_SAMPLES,
-    BoundPegRejected,  # FIX-EMOS-2
     CalibrationHealth,
     RefitDecision,
     fit,
 )
 from kalshibot4.shared.calibration.emos import predict
 from kalshibot4.shared.models import EMOSParams
+
+# `BoundPegRejected` (FIX-EMOS-2 bound-peg refit guard) was reverted out of src under
+# the v1-only decision. Guard the import so this module still COLLECTS and its live
+# v1 fit() tests keep running; only the bound-peg tests below are xfailed (see #133).
+try:
+    from kalshibot4.agents.emos_refit.fit import BoundPegRejected
+except ImportError:  # pragma: no cover - v2 symbol shelved pending Phase-2
+    BoundPegRejected = None
 
 
 def test_fit_returns_defaults_when_training_set_too_small():
@@ -173,6 +180,10 @@ def _read_counter(metric_name, label_set):
     return REGISTRY.get_sample_value(metric_name, label_set) or 0.0
 
 
+@pytest.mark.xfail(
+    reason="v2 refit dispatcher (EMOS_REFIT_TIER) shelved pending Phase-2 — see #133",
+    strict=False,
+)
 def test_min_train_n_floor_skips_refit(monkeypatch, _emos_handler_env):
     """FIX-EMOS-2: with KB4_EMOS_MIN_TRAIN_N=30 and only n=8 samples
     seeded, the v1 path must NOT call the optimizer and must NOT persist;
@@ -218,6 +229,10 @@ def test_min_train_n_floor_skips_refit(monkeypatch, _emos_handler_env):
     assert kept_after == kept_before + 1
 
 
+@pytest.mark.xfail(
+    reason="v2 refit dispatcher (EMOS_REFIT_TIER) shelved pending Phase-2 — see #133",
+    strict=False,
+)
 def test_min_train_n_floor_overridable_via_env(monkeypatch, _emos_handler_env):
     """FIX-EMOS-2: with MIN_TRAIN_N=5 (overridden from default 30) and
     n=8 samples seeded, the floor MUST permit the fit through. We stub
@@ -260,6 +275,10 @@ def test_min_train_n_floor_overridable_via_env(monkeypatch, _emos_handler_env):
     assert saved.training_n == 8
 
 
+@pytest.mark.xfail(
+    reason="v2 refit flow (FIX-EMOS-2 / BoundPegRejected) shelved pending Phase-2 — see #133",
+    strict=False,
+)
 def test_bound_peg_detector_a_upper():
     """FIX-EMOS-2: synthesize a training set whose optimal `a` exceeds the
     upper bound (20.0) so L-BFGS-B parks `a` at the bound. The detector
@@ -284,6 +303,10 @@ def test_bound_peg_detector_a_upper():
     assert err.target == "max"
 
 
+@pytest.mark.xfail(
+    reason="v2 refit flow (FIX-EMOS-2 / BoundPegRejected) shelved pending Phase-2 — see #133",
+    strict=False,
+)
 def test_bound_peg_detector_d_lower():
     """FIX-EMOS-2: synthesize data where the optimal `d` is < 0.1 (the
     lower bound) so L-BFGS-B parks `d` at 0.1. Truth has LARGE constant

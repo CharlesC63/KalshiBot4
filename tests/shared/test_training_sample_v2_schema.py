@@ -30,6 +30,14 @@ from kalshibot4.shared.models import (
 from kalshibot4.shared.s3 import paths as P
 from kalshibot4.shared.s3.client import S3Client
 
+# The v4.1 per-source TrainingSample fields these tests assert on were reverted out of
+# src under the v1-only decision. Parked (not deleted) pending Phase-2 rebuild.
+# strict=False so it auto-flags (xpass) once the per-source schema is restored.
+pytestmark = pytest.mark.xfail(
+    reason="v2 calibration path disabled (v1-only) pending Phase-2 rebuild — see #133",
+    strict=False,
+)
+
 BUCKET = "kb4-test-schema"
 
 

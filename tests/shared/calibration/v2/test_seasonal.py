@@ -26,6 +26,14 @@ from kalshibot4.shared.calibration.v2.seasonal import (
 )
 from kalshibot4.shared.models import EMOSParams, EMOSParamsV2
 
+# v2 seasonal-EMOS calibration was reverted out of src under the v1-only decision;
+# this module fits/asserts against that disabled path. Parked (not deleted) pending
+# Phase-2 rebuild. strict=False so it auto-flags (xpass) once the path is restored.
+pytestmark = pytest.mark.xfail(
+    reason="v2 calibration path disabled (v1-only) pending Phase-2 rebuild — see #133",
+    strict=False,
+)
+
 RNG = np.random.default_rng(2024)
 N = 300
 DOY = np.tile(np.arange(1, 366)[:N], 1)[:N]
