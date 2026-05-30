@@ -31,6 +31,27 @@ def rc() -> RedisClient:
     return RedisClient(conn=fake)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_event_loop():
+    """Order-independence guard for these *sync* tests.
+
+    They drive coroutines via ``asyncio.get_event_loop().run_until_complete``.
+    Under pytest-asyncio's auto mode, any async test that ran earlier in the
+    suite tears down its own loop and leaves ``asyncio.set_event_loop(None)``
+    behind, so a bare ``get_event_loop()`` here raises "There is no current
+    event loop" — these tests pass in isolation but fail after an async test
+    (e.g. when the full suite runs). Install a fresh function-scoped loop and
+    restore policy state on teardown so the run order no longer matters.
+    """
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        yield
+    finally:
+        loop.close()
+        asyncio.set_event_loop(None)
+
+
 def _run(coro):
     return asyncio.get_event_loop().run_until_complete(coro)
 

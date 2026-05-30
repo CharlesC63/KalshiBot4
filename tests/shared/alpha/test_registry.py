@@ -32,12 +32,18 @@ def test_instance_isolation_two_registries_no_shared_state() -> None:
     assert len(reg_b.get_active_signals()) == 0
 
 
-def test_register_default_signals_installs_all_eight() -> None:
+def test_register_default_signals_installs_active_set() -> None:
+    # ALL_SIGNALS now carries 11 signals; the two mined candidate signals
+    # (cand_ratio_*) ship inactive at weight 0, so 9 are active by default.
+    # emos_edge is among the active set (it is the EMOS model-divergence signal).
     reg = AlphaRegistry()
     register_default_signals(reg)
-    assert len(reg.get_active_signals()) == len(ALL_SIGNALS) == 8
-    ids = {s.signal_id for s in reg.get_active_signals()}
-    assert ids == {s.signal_id for s in ALL_SIGNALS}
+    assert len(ALL_SIGNALS) == 11
+    active = reg.get_active_signals()
+    assert len(active) == 9
+    active_ids = {s.signal_id for s in active}
+    assert active_ids == {s.signal_id for s in ALL_SIGNALS if s.is_active and s.weight > 0}
+    assert "emos_edge" in active_ids
 
 
 def test_combined_edge_empty_registry_returns_zero() -> None:

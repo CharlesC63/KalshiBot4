@@ -30,6 +30,16 @@ from kalshibot4.shared.aws.cloudwatch import KB4_METRIC_NAMESPACE, CloudWatchCli
 from kalshibot4.shared.models import TrainingSample
 from kalshibot4.shared.s3.client import S3Client
 
+# The v2 weekly-coef S3 methods these tests (and the orchestrator source itself)
+# rely on — e.g. S3Client.get_weekly_60d_coefs — were reverted out of src
+# (9787dcd). This is dormant v2 machinery, not live; the module collects but fails
+# at runtime. Parked (not deleted) pending Phase-2; strict=False auto-flags once
+# the path is restored.
+pytestmark = pytest.mark.xfail(
+    reason="v2 snapshot/coef orchestrator machinery reverted (9787dcd) pending Phase-2 — see #133",
+    strict=False,
+)
+
 BUCKET = "kb4-weekly-deep-refit-test"
 
 

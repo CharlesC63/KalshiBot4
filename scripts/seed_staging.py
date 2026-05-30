@@ -38,15 +38,24 @@ from kalshibot4.shared.s3.client import S3Client
 
 SEED_DAYS = 30
 TARGETS = ("max", "min")
+# Must stay in sync with `kalshibot4.shared.alpha.ALL_SIGNALS`
+# (enforced by tests/scripts/test_seed_staging.py). This is the full registry
+# set of 11: the 9 default-active signals plus emos_edge and the two mined
+# candidate signals (cand_ratio_*) that ship inactive at weight 0 in the
+# registry. The seed writes an equal-weight bootstrap; Agent 4's nightly
+# walk-forward overwrites it with measured weights.
 SIGNAL_IDS = [
+    "emos_edge",
+    "gfs_ecmwf_divergence",
+    "nbm_bias",
     "metar_momentum",
+    "asos_rounding",
     "settlement_hour",
     "intraday_trend",
-    "nbm_bias",
     "stale_market_detector",
-    "gfs_ecmwf_divergence",
     "opening_odds",
-    "asos_rounding",
+    "cand_ratio_lead_time_days_hour_local_city",
+    "cand_ratio_mid_prob_lead_time_days",
 ]
 
 

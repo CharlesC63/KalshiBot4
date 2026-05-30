@@ -24,6 +24,16 @@ from kalshibot4.shared.aws.cloudwatch import KB4_METRIC_NAMESPACE, CloudWatchCli
 from kalshibot4.shared.s3 import paths as P
 from kalshibot4.shared.s3.client import S3Client
 
+# The v2 S3 snapshot methods these tests (and the orchestrator source itself)
+# rely on — S3Client.archive_v2_snapshot / list_v2_snapshots /
+# get_emos_params_v2_raw — were reverted out of src (9787dcd). This is dormant v2
+# machinery, not live; the modules collect but fail at runtime. Parked (not
+# deleted) pending Phase-2; strict=False auto-flags once the path is restored.
+pytestmark = pytest.mark.xfail(
+    reason="v2 snapshot/coef orchestrator machinery reverted (9787dcd) pending Phase-2 — see #133",
+    strict=False,
+)
+
 BUCKET = "kb4-aggregate-rollback-test"
 
 

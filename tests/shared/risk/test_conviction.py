@@ -67,7 +67,13 @@ def test_default_city_requires_min_conviction() -> None:
         city="CHI",
         side="YES",
     )
-    assert result.min_conviction_for_city == MIN_CONVICTION
+    # A generic (non-override) city resolves to
+    # max(MIN_CONVICTION floor=60, Settings.MIN_CONVICTION). The live default
+    # (settings + .env.example) is 70, which *tightens* the 60 floor — the more
+    # conservative gate is intended; lowering the source to 60 would loosen a
+    # live trade gate on a money-losing bot. See settings.MIN_CONVICTION.
+    assert result.min_conviction_for_city == 70
+    assert result.min_conviction_for_city >= MIN_CONVICTION
 
 
 def test_time_of_day_morning_boost() -> None:

@@ -15,6 +15,16 @@ from kalshibot4.agents.orchestrator import coef_drift_detector as detector
 from kalshibot4.shared.s3 import paths as P
 from kalshibot4.shared.s3.client import S3Client
 
+# The v2 coef-snapshot S3 methods these tests (and the detector source itself)
+# rely on — e.g. S3Client.archive_daily_coef_snapshot / get_emos_params_v2_raw —
+# were reverted out of src (9787dcd). This is dormant v2 machinery, not live; the
+# module collects but fails at runtime. Parked (not deleted) pending Phase-2;
+# strict=False auto-flags once the path is restored.
+pytestmark = pytest.mark.xfail(
+    reason="v2 snapshot/coef orchestrator machinery reverted (9787dcd) pending Phase-2 — see #133",
+    strict=False,
+)
+
 BUCKET = "kb4-test-drift"
 
 

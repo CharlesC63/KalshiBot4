@@ -93,6 +93,21 @@ class CombinedEdge:
     signal_breakdown: dict[str, float] = field(default_factory=dict)
 
 
+def _ic_semantics_v2() -> bool:
+    """Whether to use the corrected (V2) IC-weighting semantics.
+
+    Read from `Settings.ALPHA_IC_SEMANTICS_V2` at call time (not import time) so
+    the blend can be flipped live via env without a redeploy. Defaults to True
+    (corrected) and fails safe to True if settings cannot be loaded.
+    """
+    try:
+        from kalshibot4.shared.config.settings import settings as _s
+
+        return bool(_s.ALPHA_IC_SEMANTICS_V2)
+    except Exception:
+        return True
+
+
 class AlphaRegistry:
     """In-process registry of active alpha signals + their IC weights.
 
@@ -119,9 +134,11 @@ class AlphaRegistry:
         self._ic_scores[signal_id] = ic
 
     def get_ic(self, signal_id: str) -> float:
-        # Default to 0.0 — unmeasured signals must NOT contribute to combined edge.
-        # Signals get real IC from alpha_miner writing to `alpha_weights:*` in Redis;
-        # a measurement floor of |ic| >= 0.03 is enforced in compute_combined_edge.
+        # Raw measured IC; 0.0 when unmeasured. Signals get real IC from
+        # alpha_miner writing to `alpha_weights:*` in Redis. How an unmeasured IC
+        # affects the blend depends on `ALPHA_IC_SEMANTICS_V2` (see
+        # compute_combined_edge): V2 treats unmeasured as a 1.0 multiplier, the
+        # legacy path treats it (and |ic| < 0.03) as 0 weight.
         return self._ic_scores.get(signal_id, 0.0)
 
     def set_weight(self, signal_id: str, weight: float) -> None:
@@ -133,25 +150,35 @@ class AlphaRegistry:
             self._signals[signal_id].is_active = active
 
     def compute_combined_edge(self, inputs: SignalInputs) -> CombinedEdge:
-        """Weighted average of active signals' edges; w_i = signal.weight * IC_i.
+        """Weighted average of active signals' edges; w_i = signal.weight * IC_mult.
 
-        Sign convention: a negative IC means the signal is an INVERSE predictor
-        — its edge contribution's sign flips. We keep the sign on `weights[sid]`
-        and use `sum(abs(w))` for the normalization denominator so that
-        `combined_edge = sum(edge_i * w_i) / sum(|w_i|)` stays in [-1, 1] and a
-        strong inverse signal contributes its information rather than being
-        silently discarded.
+        The IC multiplier semantics are flag-gated on `ALPHA_IC_SEMANTICS_V2`
+        (read live via `_ic_semantics_v2()`); both paths normalise by `sum(|w|)`
+        so `combined_edge = sum(edge_i * w_i) / sum(|w_i|)` stays in [-1, 1].
 
-        WARNING — self-sealing feedback loop (do NOT remove without a migration):
-        `breakdown[sid] = edges[sid] * weights[sid] / sum(|w_j|)` is what gets
-        persisted into `TradeRecord.signal_contributions`. When `|ic| < 0.03`
-        (measurement floor), the weight is 0 and the contribution is 0 — the
+        V2 (corrected, DEFAULT) — IC is a NON-NEGATIVE confidence multiplier:
+          * unmeasured signal (no IC in `_ic_scores`)  -> multiplier 1.0
+            (contributes at its registered weight),
+          * measured IC                                -> multiplier = IC,
+          * negative IC                                -> CLAMPED to 0 (muted).
+        An inverse predictor is silenced, not sign-flipped. Because unmeasured
+        signals now carry weight, all weights are >= 0 and the self-sealing loop
+        below does not apply.
+
+        Legacy (ALPHA_IC_SEMANTICS_V2=false) — pre-audit behaviour:
+        `effective_ic = ic if |ic| >= 0.03 else 0.0`, SIGN-PRESERVED, so an
+        unmeasured/floored signal contributes 0 and a negative-IC signal flips
+        its contribution's sign.
+
+        WARNING — legacy-path self-sealing feedback loop (do NOT remove without a
+        migration): under the legacy path `breakdown[sid]` (persisted into
+        `TradeRecord.signal_contributions`) is 0 whenever `|ic| < 0.03`, so the
         alpha_miner IC pipeline (`agents/alpha_miner/walk_forward.compute_signal_ic`
-        and `agents/decay_monitor/ic_computer.compute_live_ic`) then sees a
-        constant-zero series, takes the `len(set(contributions)) == 1` branch,
-        and returns `IC=0.0`. Net effect: IC-floored signals can never
-        auto-promote via the automated feedback loop; they need a manual Redis
-        write to alpha_weights:<sid>. Tracked in KB4_Q1_AUDIT.md.
+        and `agents/decay_monitor/ic_computer.compute_live_ic`) sees a
+        constant-zero series, takes the `len(set(contributions)) == 1` branch, and
+        returns `IC=0.0` — IC-floored signals can never auto-promote and need a
+        manual Redis write to alpha_weights:<sid>. The V2 default breaks this loop
+        by giving unmeasured signals a 1.0 multiplier. Tracked in KB4_Q1_AUDIT.md.
         """
         active_signals = self.get_active_signals()
         if not active_signals:
@@ -160,22 +187,34 @@ class AlphaRegistry:
         edges: dict[str, float] = {}
         weights: dict[str, float] = {}
 
+        # Resolve the IC-weighting semantics once per call (see docstring).
+        ic_v2 = _ic_semantics_v2()
+
         for signal in active_signals:
+            sid = signal.signal_id
             try:
                 edge = signal.compute(inputs)
             except Exception as e:
-                logger.warning(f"Signal {signal.signal_id} computation failed: {e}")
+                logger.warning(f"Signal {sid} computation failed: {e}")
                 continue
             edge = max(-1.0, min(1.0, float(edge)))
-            edges[signal.signal_id] = edge
-            # IC measurement floor: signals with |ic| < 0.03 are below our noise
-            # threshold (600-sample Spearman IC SE ≈ 0.04) and must not influence
-            # combined edge. Default IC is 0.0 (unmeasured) which zeros out weight.
-            # Sign of `effective_ic` is preserved so inverse predictors flip the
-            # contribution's sign (see method docstring).
-            ic = self._ic_scores.get(signal.signal_id, 0.0)
-            effective_ic = ic if abs(ic) >= 0.03 else 0.0
-            weights[signal.signal_id] = signal.weight * effective_ic
+            edges[sid] = edge
+            if ic_v2:
+                # Corrected: IC is a non-negative confidence multiplier. Unmeasured
+                # (not in `_ic_scores`) defaults to 1.0 so the signal contributes at
+                # its registered weight; a measured IC scales it; a negative IC is
+                # clamped to 0 (muted, not sign-flipped).
+                if sid in self._ic_scores:
+                    multiplier = max(0.0, self._ic_scores[sid])
+                else:
+                    multiplier = 1.0
+                weights[sid] = signal.weight * multiplier
+            else:
+                # Legacy: |ic| < 0.03 (incl. unmeasured IC=0.0) zeroes the weight;
+                # sign preserved so inverse predictors flip the contribution's sign.
+                ic = self._ic_scores.get(sid, 0.0)
+                effective_ic = ic if abs(ic) >= 0.03 else 0.0
+                weights[sid] = signal.weight * effective_ic
 
         if not edges:
             return CombinedEdge(dominant_signal="none")
