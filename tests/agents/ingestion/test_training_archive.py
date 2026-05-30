@@ -20,6 +20,14 @@ from kalshibot4.shared import models as _models
 from kalshibot4.shared.models import EnsemblePercentiles
 from kalshibot4.shared.s3.client import S3Client
 
+# The per-source training-archive path these tests assert on (v4.1 per-source
+# TrainingSample columns) was reverted out of src under the v1-only decision. Parked
+# (not deleted) pending Phase-2 rebuild. strict=False so it auto-flags once restored.
+pytestmark = pytest.mark.xfail(
+    reason="v2 calibration path disabled (v1-only) pending Phase-2 rebuild — see #133",
+    strict=False,
+)
+
 BUCKET = "kb4-test"
 
 
