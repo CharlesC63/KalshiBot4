@@ -752,14 +752,35 @@ def get_positions() -> list[Position]:
 
 
 def get_balance() -> float:
-    """Fetch current account balance in dollars.
+    """Fetch current account cash balance in dollars.
 
     Returns:
-        Account balance as a float (e.g., 1000.00).
+        Cash balance as a float (e.g., 1000.00). Excludes the
+        mark-to-market value of open positions — use
+        :func:`get_portfolio_value_cents` for that.
     """
     data = _request("GET", "/portfolio/balance")
     balance_cents = data.get("balance", 0)
     return balance_cents / 100.0
+
+
+def get_portfolio_value_cents() -> int:
+    """Fetch Kalshi's authoritative mark-to-market value of open positions.
+
+    Kalshi's ``/portfolio/balance`` endpoint returns a ``portfolio_value``
+    field expressed in **cents**, representing the server-side
+    mark-to-market value of all open positions (cash is reported
+    separately as ``balance``). This is the canonical replacement for
+    locally-recomputed position values when the per-position
+    ``market_price_cents`` is not available (Kalshi's ``/portfolio/positions``
+    response does not include a per-position mark — see Bug 3 / KB4-PNF-303).
+
+    Returns:
+        Mark-to-market value of all open positions in **cents** (integer).
+        Returns 0 if the field is absent.
+    """
+    data = _request("GET", "/portfolio/balance")
+    return int(data.get("portfolio_value", 0))
 
 
 def get_fills(
