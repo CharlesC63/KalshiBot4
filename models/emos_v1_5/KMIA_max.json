@@ -1,0 +1,45 @@
+{
+  "schema_version": "2",
+  "coefficients": {
+    "intercept": -4.71279033928345,
+    "mu_slope": 1.0682143588968125,
+    "sin_doy": 0.38004587485084745,
+    "cos_doy": 0.642531211263139,
+    "sin_doy2": -0.04038523906846835,
+    "cos_doy2": -0.18456340732182833,
+    "var_intercept": 0.5945087334160889,
+    "var_slope": 6.488366397666745,
+    "var_sin_doy": -0.5164310493530928,
+    "var_cos_doy": 0.08328257528786082
+  },
+  "feature_spec": [
+    "intercept",
+    "mu_slope",
+    "sin_doy",
+    "cos_doy",
+    "sin_doy2",
+    "cos_doy2",
+    "var_intercept",
+    "var_slope",
+    "var_sin_doy",
+    "var_cos_doy"
+  ],
+  "regime": null,
+  "distribution_family": "gaussian",
+  "station": "KMIA",
+  "target": "max",
+  "fitted_date": "2026-05-10",
+  "training_n": 1926,
+  "crps_score": 1.018651684950446,
+  "fallback_from": null,
+  "_provenance": {
+    "fitter_version": "v1.5",
+    "training_window": [
+      "2020-09-23",
+      "2025-12-31"
+    ],
+    "source_mode": "local_consolidated",
+    "source_path": "/home/user/workspace/kb4_5yr_ingestion/artifacts/emos_v1_5_consolidated.parquet",
+    "fitted_at_utc": "2026-05-10T22:38:24Z"
+  }
+}

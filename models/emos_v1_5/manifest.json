@@ -1,0 +1,27 @@
+{
+  "fitter_version": "v1.5",
+  "training_window": [
+    "2020-09-23",
+    "2025-12-31"
+  ],
+  "n_stations": 6,
+  "n_targets": 2,
+  "n_artifacts": 12,
+  "files": [
+    "KDEN_max.json",
+    "KDEN_min.json",
+    "KLAX_max.json",
+    "KLAX_min.json",
+    "KMDW_max.json",
+    "KMDW_min.json",
+    "KMIA_max.json",
+    "KMIA_min.json",
+    "KNYC_max.json",
+    "KNYC_min.json",
+    "KPHL_max.json",
+    "KPHL_min.json"
+  ],
+  "source_mode": "local_consolidated",
+  "source_path": "/home/user/workspace/kb4_5yr_ingestion/artifacts/emos_v1_5_consolidated.parquet",
+  "fitted_at_utc": "2026-05-10T22:38:24Z"
+}
